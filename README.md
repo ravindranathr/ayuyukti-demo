@@ -39,7 +39,6 @@ All paths are relative (`./...`), and `.nojekyll` + `.github/workflows/pages.yml
 ## Local Preview
 
 ```powershell
-cd C:\Users\Prime\.gemini\antigravity\scratch\medgemma-demo-pwa
-C:\Users\Prime\AppData\Local\Programs\Python\Python311\python.exe -m http.server 8080
+python.exe -m http.server 8080
 ```
 Open **http://localhost:8080**.
