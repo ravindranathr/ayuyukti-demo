@@ -9,6 +9,7 @@ It unites:
 - **12-Lead ECG** (interactive strip viewer, PR/QRS/QTc intervals, ST-segment status, interpretation & upload)
 - **Radiology Images + Written Reports** (X-Ray, Ultrasound, CT, and MRI scans paired with *Findings* and *Impression* text)
 - **AyuYukti AI Synthesis** (simulated cross-modal MedGemma reasoning + longitudinal trend charts)
+- **AyuYukti AI Chat (`💬 Ask AI`)** — Context-aware clinical Q&A over the active patient's kiosk vitals, blood tests, ECG, radiology images/reports, trends, and allergies, with suggested prompt chips, persistent per-patient history, and optional voice input
 - **Exportable Summary Reports** (Printable HTML/PDF, Markdown, and JSON)
 
 > **Disclaimer:** This PWA runs a **simulated** MedGemma workflow using synthetic patient data for customer demonstration purposes only. It is **not** a medical device or diagnostic tool.

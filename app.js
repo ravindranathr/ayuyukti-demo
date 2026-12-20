@@ -184,6 +184,7 @@ function bindGlobal() {
     switchTab("analysis");
     runSimulatedAnalysis();
   });
+  document.getElementById("chatFab").addEventListener("click", () => switchTab("chat"));
   document.getElementById("openCameraBtn").addEventListener("click", () => openCameraModal());
   document.getElementById("camCategory").addEventListener("change", updateCameraUiForCategory);
   document.getElementById("camShutterBtn").addEventListener("click", captureFromLiveVideo);
@@ -303,11 +304,14 @@ function renderHeader() {
 
 function renderView() {
   const box = document.getElementById("viewContainer");
+  const fab = document.getElementById("chatFab");
+  if (fab) fab.hidden = state.activeTab === "chat";
   if (state.activeTab === "overview") { box.innerHTML = renderOverview(); bindOverview(); }
   else if (state.activeTab === "labs") { box.innerHTML = renderLabs(); bindLabs(); }
   else if (state.activeTab === "ecg") { box.innerHTML = renderEcg(); bindEcg(); }
   else if (state.activeTab === "imaging") { box.innerHTML = renderImaging(); bindImaging(); }
   else if (state.activeTab === "analysis") { box.innerHTML = renderAnalysis(); bindAnalysis(); }
+  else if (state.activeTab === "chat") { box.innerHTML = renderChat(); bindChat(); }
   else if (state.activeTab === "timeline") { box.innerHTML = renderTimeline(); }
 }
 
@@ -1483,6 +1487,269 @@ function commitCapturedPhoto(shouldAnalyze) {
   } else {
     switchTab(targetTab);
   }
+}
+
+// ---------- Tab: AyuYukti AI Chat ----------
+let chatTyping = false;
+let chatRecognition = null;
+
+function ensureChats() {
+  if (!state.chats) state.chats = {};
+  const sc = activeScenario();
+  if (!state.chats[sc.id] || !state.chats[sc.id].length) {
+    state.chats[sc.id] = [{
+      role: "assistant",
+      time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      text: `Namaste! I'm **AyuYukti Chat** (simulated MedGemma demo). I have **${sc.patient.full_name}**'s kiosk vitals, ${sc.labs.length} blood markers, ECG, ${sc.scans.length} radiology study(ies) & written reports, and ${sc.history.length} visit(s) in context.\n\nAsk me anything about this patient's results, trends, red flags, or ask me to explain them in simple words.`,
+    }];
+  }
+  return state.chats[sc.id];
+}
+
+function formatChatText(raw) {
+  const lines = String(raw || "").split("\n");
+  const out = [];
+  let inList = false;
+  const inlineFmt = (s) => esc(s).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+  lines.forEach((line) => {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("- ") || trimmed.startsWith("• ")) {
+      if (!inList) { out.push("<ul>"); inList = true; }
+      out.push(`<li>${inlineFmt(trimmed.slice(2))}</li>`);
+    } else {
+      if (inList) { out.push("</ul>"); inList = false; }
+      if (trimmed) out.push(`<div style="margin-bottom:4px;">${inlineFmt(trimmed)}</div>`);
+    }
+  });
+  if (inList) out.push("</ul>");
+  return out.join("");
+}
+
+function suggestedChips(sc) {
+  const chips = [
+    "Summarize overall status",
+    "What are the red flags?",
+    "Explain ECG & heart risk",
+    "Summarize blood report",
+    "Explain radiology reports",
+    "Show trends since first visit",
+    "Explain in simple words",
+    "Questions for the doctor",
+  ];
+  if (sc.patient.allergies && sc.patient.allergies !== "None documented") {
+    chips.push("Any allergy precautions?");
+  }
+  return chips;
+}
+
+function generateChatReply(question, sc) {
+  const q = question.toLowerCase();
+  const v = sc.vitals;
+  const d = deriveVitals(v);
+  const labs = sc.labs.map(classifyLab);
+  const abnormal = labs.filter((l) => !["normal", "unknown"].includes(l.flag));
+  const labMap = Object.fromEntries(labs.map((l) => [l.name, l]));
+  const ecgC = classifyEcg(sc.ecg);
+  const anl = buildDemoAnalysis(sc);
+
+  // Simple / plain-language explanation
+  if (q.includes("simple") || q.includes("patient") || q.includes("layman") || q.includes("plain")) {
+    const bullets = [];
+    if (d.flags.bp === "critical" || d.flags.bp === "high") bullets.push(`- Your blood pressure (**${v.bp_systolic}/${v.bp_diastolic}**) is higher than ideal and needs doctor review.`);
+    if (v.spo2 < 95) bullets.push(`- Your oxygen level (**${v.spo2}%**) is slightly lower than normal (usually 95% or above).`);
+    if (abnormal.length) bullets.push(`- **${abnormal.length}** out of ${labs.length} blood tests are outside the typical range (notably ${abnormal.slice(0, 3).map((l) => l.name).join(", ")}).`);
+    if (sc.ecg) bullets.push(`- Your heart trace (ECG) shows **${sc.ecg.rhythm}**${ecgC.status === "critical" ? " — this needs prompt heart specialist review." : "."}`);
+    if (sc.scans.length) bullets.push(`- Your scan report(s) highlight: ${sc.scans.map((s) => `${s.modality} (${s.bodyRegion})`).join(", ")}.`);
+    return `Here is a plain-language summary for **${sc.patient.full_name}**:\n${bullets.join("\n")}\n\nNext best step: ${anl.steps[0]} (Please review all results with a qualified doctor.)`;
+  }
+
+  // Red flags / urgent / emergency
+  if (q.includes("red flag") || q.includes("urgent") || q.includes("emergency") || q.includes("priority") || q.includes("danger")) {
+    if (anl.redFlags.length) {
+      return `**Overall Priority: ${anl.overallRisk}**\nPriority alerts identified from the combined data:\n${anl.redFlags.map((r) => `- ${r}`).join("\n")}\n\nPrompt clinician evaluation is advised.`;
+    }
+    return `**Overall Priority: ${anl.overallRisk}**\nNo acute critical red flags were triggered by the current numeric vitals, ECG, or lab thresholds — continue monitoring flagged items (${abnormal.map((l) => l.name).slice(0, 4).join(", ") || "none"}).`;
+  }
+
+  // Allergies / medications / precautions
+  if (q.includes("allerg") || q.includes("medic") || q.includes("drug") || q.includes("tablet") || q.includes("antibiotic")) {
+    const allergy = sc.patient.allergies || "None documented";
+    return `**Documented Allergies:** ${allergy}\n- Always verify allergies before prescribing any new medication (such as antibiotics or antiplatelet agents).\n- **Note:** AyuYukti is a decision-support demo and does **not** prescribe dosages or medications — your physician will decide therapy.`;
+  }
+
+  // ECG / heart / rhythm / cardiac
+  if (q.includes("ecg") || q.includes("ekg") || q.includes("heart") || q.includes("rhythm") || q.includes("qtc") || q.includes("cardiac") || q.includes("troponin") || q.includes("chest pain")) {
+    if (!sc.ecg) return "No ECG is currently attached for this visit. Use the **ECG** tab or **📷 Camera** to capture one.";
+    const trop = labMap["Troponin I"];
+    return `**ECG Summary (${badge(ecgC.status).replace(/<[^>]+>/g, "")}):**\n- **Rhythm:** ${sc.ecg.rhythm} (HR **${sc.ecg.hr} bpm**)\n- **Intervals:** PR ${sc.ecg.prMs} ms · QRS ${sc.ecg.qrsMs} ms · QTc **${sc.ecg.qtcMs} ms**\n- **ST / T-Wave:** ${sc.ecg.stSegment}\n- **Interpretation:** ${sc.ecg.interpretation}${trop ? `\n- **Correlated Lab:** Troponin I is **${trop.value} ${trop.unit}** (${trop.flag.toUpperCase()}).` : ""}`;
+  }
+
+  // Radiology / scans / X-ray / CT / MRI / ultrasound
+  if (q.includes("x-ray") || q.includes("xray") || q.includes("ct") || q.includes("mri") || q.includes("ultrasound") || q.includes("scan") || q.includes("radiol") || q.includes("report") && !q.includes("blood") || q.includes("nodule") || q.includes("liver") || q.includes("thyroid") || q.includes("brain")) {
+    if (!sc.scans.length) return "No radiology studies are attached yet. Open **Radiology & Reports** or tap **📷 Camera** to add one.";
+    const targetMod = q.includes("mri") || q.includes("brain") ? "MRI"
+      : q.includes("ct") || q.includes("nodule") ? "CT"
+      : q.includes("ultrasound") || q.includes("liver") || q.includes("thyroid") ? "Ultrasound"
+      : q.includes("x-ray") || q.includes("xray") ? "X-ray" : null;
+    const picked = targetMod ? sc.scans.filter((s) => s.modality === targetMod) : sc.scans;
+    const list = picked.length ? picked : sc.scans;
+    return `**Radiology Images & Written Reports (${list.length}):**\n${list.map((s) => `- **${s.modality} — ${s.bodyRegion}:** *Findings:* ${s.reportFindings || "—"} | *Impression:* ${s.reportImpression || "—"}`).join("\n")}`;
+  }
+
+  // Blood / labs / specific biomarkers
+  if (q.includes("blood") || q.includes("lab") || q.includes("hba1c") || q.includes("sugar") || q.includes("glucose") || q.includes("diabet") || q.includes("ldl") || q.includes("cholesterol") || q.includes("anemia") || q.includes("hemoglobin") || q.includes("iron") || q.includes("ferritin") || q.includes("tsh") || q.includes("kidney") || q.includes("egfr") || q.includes("creatinine") || q.includes("potassium") || q.includes("alt") || q.includes("crp") || q.includes("wbc") || q.includes("vitamin")) {
+    if (!abnormal.length) return `All ${labs.length} recorded blood markers are within reference ranges.`;
+    return `**Blood Report Highlights (${abnormal.length} flagged of ${labs.length}):**\n${abnormal.map((l) => `- **${l.name}:** ${l.value} ${l.unit} (${l.flag.replace("_", " ").toUpperCase()}${l.low != null ? `, ref ${l.low}–${l.high}` : ""})`).join("\n")}\n\nWant me to correlate these with the ECG or radiology reports?`;
+  }
+
+  // Vitals / BP / SpO2 / temp / BMI
+  if (q.includes("vital") || q.includes("bp") || q.includes("pressure") || q.includes("spo2") || q.includes("oxygen") || q.includes("fever") || q.includes("temp") || q.includes("bmi") || q.includes("weight") || q.includes("kiosk")) {
+    return `**Kiosk Vitals Snapshot:**\n- **BP:** ${v.bp_systolic}/${v.bp_diastolic} mmHg (MAP ${d.map ?? "—"}, status: ${d.flags.bp || "normal"})\n- **Heart Rate:** ${v.heart_rate} bpm · **SpO₂:** ${v.spo2}%\n- **Temperature:** ${v.temperature_c} °C · **Resp Rate:** ${v.respiratory_rate}/min\n- **BMI:** ${d.bmi ?? "—"} (${d.bmiCat || "—"})`;
+  }
+
+  // Trends / history / compare
+  if (q.includes("trend") || q.includes("history") || q.includes("previous") || q.includes("prior") || q.includes("change") || q.includes("compare") || q.includes("worse") || q.includes("better")) {
+    if (sc.history.length < 2) return "Only one visit is recorded so far — add follow-up visits to compare trends.";
+    const first = sc.history[0];
+    const last = sc.history[sc.history.length - 1];
+    const lines = [`- **BP:** ${first.bp_sys}/${first.bp_dia} → **${last.bp_sys}/${last.bp_dia} mmHg**`];
+    if (first.spo2 != null && last.spo2 != null) lines.push(`- **SpO₂:** ${first.spo2}% → **${last.spo2}%**`);
+    ["HbA1c", "LDL", "Fasting Glucose", "Hemoglobin", "CRP", "ALT (SGPT)", "TSH", "Ferritin", "Creatinine", "eGFR"].forEach((k) => {
+      if (first[k] != null && last[k] != null) {
+        const diff = Math.round((last[k] - first[k]) * 100) / 100;
+        const dir = diff > 0 ? "↑" : diff < 0 ? "↓" : "→";
+        lines.push(`- **${k}:** ${first[k]} → **${last[k]}** (${dir} ${Math.abs(diff)})`);
+      }
+    });
+    return `**Longitudinal Trends (${first.date} → ${last.date}):**\n${lines.join("\n")}`;
+  }
+
+  // Questions for clinician / next steps
+  if (q.includes("question") || q.includes("doctor") || q.includes("ask") || q.includes("next") || q.includes("step") || q.includes("follow")) {
+    return `**Suggested Discussion Points for the Clinician:**\n${anl.steps.map((s) => `- ${s}`).join("\n")}${sc.patient.allergies && sc.patient.allergies !== "None documented" ? `\n- Confirm documented allergy (**${sc.patient.allergies}**) before any treatment changes.` : ""}`;
+  }
+
+  // Default integrated summary
+  return `**AyuYukti Integrated Snapshot — ${sc.patient.full_name} (${anl.overallRisk} Priority):**\n${anl.summary}\n\n**Top Conditions for Review:**\n${anl.conditions.slice(0, 4).map((c) => `- **${c.name}** (${c.level}): ${c.rationale}`).join("\n")}\n\n*Try asking about "red flags", "ECG", "blood report", "radiology reports", "trends", or "explain in simple words".*`;
+}
+
+function renderChat() {
+  const sc = activeScenario();
+  const msgs = ensureChats();
+  const chips = suggestedChips(sc);
+  const voiceOk = Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+
+  return `
+    <div class="chat-shell">
+      <div class="chat-header">
+        <div>
+          <div class="chat-header-title">💬 AyuYukti AI Chat <span class="badge b-info" style="font-size:9px;">Simulated MedGemma</span></div>
+          <div class="chat-header-sub">In context: ${esc(sc.patient.full_name)} · Kiosk Vitals · ${sc.labs.length} Labs · ECG · ${sc.scans.length} Scan(s) &amp; Reports</div>
+        </div>
+        <button class="btn btn-outline btn-sm" id="clearChatBtn" style="background:rgba(255,255,255,0.12);color:#fff;border-color:rgba(255,255,255,0.28);">Clear</button>
+      </div>
+
+      <div class="chat-messages" id="chatMessages">
+        ${msgs.map((m) => `
+          <div class="chat-msg ${esc(m.role)}">
+            ${m.role === "assistant" ? formatChatText(m.text) : esc(m.text)}
+            <span class="chat-msg-meta">${m.role === "assistant" ? "AyuYukti · " : ""}${esc(m.time || "")}</span>
+          </div>
+        `).join("")}
+        ${chatTyping ? `
+          <div class="chat-msg assistant">
+            <div class="chat-typing"><span></span><span></span><span></span></div>
+          </div>
+        ` : ""}
+      </div>
+
+      <div class="chat-chips">
+        ${chips.map((c) => `<button type="button" class="chat-chip" data-chip="${esc(c)}">${esc(c)}</button>`).join("")}
+      </div>
+
+      <form class="chat-composer" id="chatForm">
+        ${voiceOk ? `<button type="button" class="chat-mic-btn" id="chatMicBtn" title="Voice input">🎤</button>` : ""}
+        <input type="text" id="chatInput" autocomplete="off" placeholder="Ask about vitals, blood tests, ECG, scans, or red flags…" />
+        <button type="submit" class="btn btn-primary" ${chatTyping ? "disabled" : ""}>Send</button>
+      </form>
+    </div>
+  `;
+}
+
+function bindChat() {
+  const scrollEl = document.getElementById("chatMessages");
+  if (scrollEl) scrollEl.scrollTop = scrollEl.scrollHeight;
+
+  document.getElementById("clearChatBtn").addEventListener("click", () => {
+    const sc = activeScenario();
+    if (!state.chats) state.chats = {};
+    state.chats[sc.id] = [];
+    saveState();
+    renderView();
+    toast("Chat cleared for this patient.", "ok");
+  });
+
+  document.querySelectorAll("[data-chip]").forEach((btn) => {
+    btn.addEventListener("click", () => sendChatMessage(btn.dataset.chip));
+  });
+
+  document.getElementById("chatForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const input = document.getElementById("chatInput");
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = "";
+    sendChatMessage(text);
+  });
+
+  const micBtn = document.getElementById("chatMicBtn");
+  if (micBtn) {
+    micBtn.addEventListener("click", () => {
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR) return;
+      if (chatRecognition) {
+        try { chatRecognition.stop(); } catch { /* ignore */ }
+        chatRecognition = null;
+        micBtn.classList.remove("listening");
+        return;
+      }
+      chatRecognition = new SR();
+      chatRecognition.lang = "en-IN";
+      chatRecognition.interimResults = false;
+      micBtn.classList.add("listening");
+      chatRecognition.onresult = (ev) => {
+        const transcript = ev.results?.[0]?.[0]?.transcript || "";
+        if (transcript) sendChatMessage(transcript);
+      };
+      chatRecognition.onerror = () => toast("Voice input cancelled or unavailable.", "err");
+      chatRecognition.onend = () => {
+        micBtn.classList.remove("listening");
+        chatRecognition = null;
+      };
+      chatRecognition.start();
+    });
+  }
+}
+
+async function sendChatMessage(text) {
+  if (chatTyping) return;
+  const sc = activeScenario();
+  const msgs = ensureChats();
+  const nowStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  msgs.push({ role: "user", text, time: nowStr });
+  chatTyping = true;
+  saveState();
+  renderView();
+  await new Promise((r) => setTimeout(r, 420));
+  const reply = generateChatReply(text, sc);
+  msgs.push({
+    role: "assistant",
+    text: reply,
+    time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+  });
+  chatTyping = false;
+  saveState();
+  renderView();
 }
 
 // ---------- Boot ----------
