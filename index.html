@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f766e" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="AyuYukti" />
+  <meta name="description" content="AyuYukti (आयुयुक्ति) — Integrated health intelligence uniting kiosk vitals, blood reports, ECG, and X-Ray/Ultrasound/CT/MRI images & reports. Powered by MedGemma." />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+  <title>AyuYukti — Health Intelligence Demo</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Persistent Demo Banner -->
+  <div class="demo-ribbon">
+    <span class="ribbon-pill">AYUYUKTI DEMO</span>
+    <span>Simulated MedGemma experience with synthetic data (kiosk vitals · blood · ECG · radiology &amp; reports) — not medical advice.</span>
+    <span class="offline-badge" id="offlineBadge">● Offline-Ready</span>
+  </div>
+
+  <div class="shell">
+    <!-- Desktop Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <img src="./icons/icon-192.png" alt="AyuYukti logo" class="brand-logo" />
+        <div>
+          <div class="brand-title">AyuYukti <span class="brand-sanskrit">आयुयुक्ति</span></div>
+          <div class="brand-sub">Powered by MedGemma</div>
+        </div>
+      </div>
+
+      <div class="edge-card">
+        <div class="edge-title">
+          <span class="pulse-dot"></span>
+          <span>On-Device Synthesis</span>
+        </div>
+        <div class="edge-sub">Unites <strong>Kiosk Vitals + Blood + ECG + X-Ray / US / CT / MRI &amp; Reports</strong> locally via <code>LiteRT-LM</code> (~4–5 GB RAM).</div>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-label">Customer Demo Scenarios</div>
+        <div id="scenarioList" class="scenario-list"></div>
+      </div>
+
+      <div class="nav-group">
+        <div class="nav-label">Presentation Tools</div>
+        <button class="side-btn" id="openTourBtn">★ Start Guided Walkthrough</button>
+        <button class="side-btn" id="openArchBtn">◈ How AyuYukti Works</button>
+        <button class="side-btn" id="installBtn">⬇ Install AyuYukti (PWA)</button>
+        <button class="side-btn subtle" id="resetDemoBtn">↺ Reset Demo Data</button>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="main">
+      <!-- Header -->
+      <header class="topbar">
+        <div class="patient-info" id="patientHeader"></div>
+        <div class="topbar-actions">
+          <select id="mobileScenarioSelect" class="mobile-only scenario-select" aria-label="Choose demo scenario"></select>
+          <button class="btn btn-outline" id="openCameraBtn">📷 Scan / Camera</button>
+          <button class="btn btn-outline" id="exportReportBtn">⬇ Export</button>
+          <button class="btn btn-primary" id="heroAnalyzeBtn">✦ Run AyuYukti AI</button>
+        </div>
+      </header>
+
+      <!-- Desktop Tabs -->
+      <nav class="tabs" id="desktopTabs" role="tablist">
+        <button class="tab active" data-tab="overview">Kiosk Vitals</button>
+        <button class="tab" data-tab="labs">Blood Report</button>
+        <button class="tab" data-tab="ecg">ECG</button>
+        <button class="tab" data-tab="imaging">Radiology &amp; Reports</button>
+        <button class="tab" data-tab="analysis">AyuYukti AI</button>
+        <button class="tab" data-tab="timeline">History Trends</button>
+      </nav>
+
+      <!-- Dynamic Page Area -->
+      <section class="content" id="viewContainer"></section>
+    </main>
+  </div>
+
+  <!-- Mobile Bottom Navigation -->
+  <nav class="bottom-nav mobile-only" id="mobileTabs">
+    <button class="bnav-btn active" data-tab="overview"><span>◉</span><small>Vitals</small></button>
+    <button class="bnav-btn" data-tab="labs"><span>▤</span><small>Labs</small></button>
+    <button class="bnav-btn" data-tab="ecg"><span>〰</span><small>ECG</small></button>
+    <button class="bnav-btn" data-tab="imaging"><span>◫</span><small>Scans</small></button>
+    <button class="bnav-btn" data-tab="analysis"><span>✦</span><small>AI</small></button>
+    <button class="bnav-btn" data-tab="timeline"><span>◿</span><small>Trends</small></button>
+  </nav>
+
+  <!-- Modal: Image / ECG Viewer -->
+  <div class="modal-backdrop" id="viewerModal" hidden>
+    <div class="modal modal-xl">
+      <div class="modal-head">
+        <div>
+          <h2 id="viewerTitle">Scan Viewer</h2>
+          <div class="muted small" id="viewerSubtitle"></div>
+        </div>
+        <button class="icon-btn" data-close="viewerModal">×</button>
+      </div>
+      <div class="viewer-layout">
+        <div class="viewer-stage">
+          <img id="viewerImg" src="" alt="Diagnostic preview" />
+          <div id="viewerOverlay" class="viewer-roi" hidden></div>
+        </div>
+        <div class="viewer-sidebar">
+          <label>Brightness <span id="vBrightLbl">100%</span>
+            <input type="range" id="vBright" min="40" max="210" value="100" />
+          </label>
+          <label>Contrast <span id="vContrastLbl">100%</span>
+            <input type="range" id="vContrast" min="40" max="260" value="100" />
+          </label>
+          <label>Zoom <span id="vZoomLbl">100%</span>
+            <input type="range" id="vZoom" min="100" max="260" value="100" />
+          </label>
+          <label class="row-check"><input type="checkbox" id="vInvert" /> Invert Grayscale</label>
+          <label class="row-check"><input type="checkbox" id="vAnnot" checked /> Show AI Attention Region</label>
+          <button class="btn btn-outline btn-sm" id="vReset">Reset Controls</button>
+          <div class="viewer-note" id="viewerNote"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Guided Walkthrough Tour -->
+  <div class="modal-backdrop" id="tourModal" hidden>
+    <div class="modal">
+      <div class="modal-head">
+        <h2>AyuYukti · Customer Demo Tour</h2>
+        <button class="icon-btn" data-close="tourModal">×</button>
+      </div>
+      <div id="tourBody"></div>
+      <div class="modal-foot">
+        <span class="muted small" id="tourStepLabel"></span>
+        <div style="display:flex;gap:8px;">
+          <button class="btn btn-outline" id="tourPrevBtn">Back</button>
+          <button class="btn btn-primary" id="tourNextBtn">Next Step</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: On-Device Architecture Pitch -->
+  <div class="modal-backdrop" id="archModal" hidden>
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <h2>How AyuYukti (आयुयुक्ति) Works</h2>
+        <button class="icon-btn" data-close="archModal">×</button>
+      </div>
+      <p class="muted small" style="margin-top:-6px;">In classical Sanskrit medicine, <strong>Yukti</strong> means arriving at clinical understanding by synthesizing multiple sources of evidence together — never one reading in isolation.</p>
+      <div class="arch-grid">
+        <div class="arch-step">
+          <div class="arch-num">1</div>
+          <h3>Kiosk + Lab + ECG Intake</h3>
+          <p>Pulls vitals from any health kiosk, parses blood reports (PDF/text/CSV), and captures 12-lead ECG traces &amp; intervals locally.</p>
+        </div>
+        <div class="arch-step">
+          <div class="arch-num">2</div>
+          <h3>Radiology Images + Reports</h3>
+          <p>Ingests X-Ray, Ultrasound, CT, and MRI scans together with their written radiologist findings and impressions.</p>
+        </div>
+        <div class="arch-step">
+          <div class="arch-num">3</div>
+          <h3>MedGemma 2 E4B (LiteRT-LM)</h3>
+          <p>Quantized multimodal model runs on-device (~4–5 GB RAM) or on-prem clinic server — keeping sensitive patient data private.</p>
+        </div>
+        <div class="arch-step">
+          <div class="arch-num">4</div>
+          <h3>Unified Summary Report</h3>
+          <p>Cross-correlates every clue with prior visits to flag risks and export a clean printable PDF/HTML, Markdown, or JSON brief.</p>
+        </div>
+      </div>
+      <div class="info-callout">
+        <strong>Demo vs. Production:</strong> This PWA simulates AyuYukti reasoning client-side so it installs and runs reliably offline on any phone during customer pitches. Production connects the same experience to real kiosk APIs, DICOM feeds, and local <code>medgemma-2-e4b-it.litertlm</code> inference.
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Export Menu -->
+  <div class="modal-backdrop" id="exportModal" hidden>
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <h2>Export AyuYukti Report</h2>
+        <button class="icon-btn" data-close="exportModal">×</button>
+      </div>
+      <p class="muted small">Generate a complete summary (vitals, blood report, ECG, radiology images &amp; reports, AI synthesis) directly on-device.</p>
+      <div class="export-stack">
+        <button class="btn btn-primary btn-full" id="dlHtmlBtn">🖨 Printable HTML / Save as PDF</button>
+        <button class="btn btn-outline btn-full" id="dlMdBtn">↓ Download Markdown (.md)</button>
+        <button class="btn btn-outline btn-full" id="dlJsonBtn">{} Download Structured JSON</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Phone Camera Scanner (Vital Monitor, Blood Report, ECG, Radiology Image/Report) -->
+  <div class="modal-backdrop" id="cameraModal" hidden>
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <div>
+          <h2>AyuYukti Camera Capture</h2>
+          <div class="muted small">Snap a photo of a vital monitor, blood report, ECG printout, or radiology image/report</div>
+        </div>
+        <button class="icon-btn" data-close="cameraModal">×</button>
+      </div>
+
+      <div class="cam-target-row">
+        <label style="flex:1;min-width:190px;">What are you capturing?
+          <select id="camCategory">
+            <option value="vitals_monitor">Vital Monitor Screen (BP / SpO₂ / HR / Temp)</option>
+            <option value="blood_report">Blood Report (Printout / PDF Screen)</option>
+            <option value="ecg">ECG Strip / Printout</option>
+            <option value="radiology_image">Radiology Image (X-Ray / US / CT / MRI)</option>
+            <option value="radiology_report">Radiology Written Report</option>
+          </select>
+        </label>
+        <label id="camModalityWrap" hidden style="min-width:130px;">Modality
+          <select id="camModality">
+            <option value="X-ray">X-ray</option>
+            <option value="Ultrasound">Ultrasound</option>
+            <option value="CT">CT</option>
+            <option value="MRI">MRI</option>
+          </select>
+        </label>
+        <label id="camRegionWrap" hidden style="flex:1;min-width:150px;">Body Region
+          <input type="text" id="camRegion" placeholder="e.g. Chest PA, Brain" value="Chest PA" />
+        </label>
+      </div>
+
+      <div class="cam-stage" id="camStage">
+        <video id="camVideo" autoplay playsinline muted></video>
+        <img id="camPreview" alt="Captured preview" hidden />
+        <div class="cam-frame-guide" id="camGuide">
+          <span id="camGuideText">Align monitor or report inside frame</span>
+        </div>
+        <div class="cam-fallback" id="camFallback" hidden>
+          <p id="camFallbackMsg">Live camera preview unavailable in this browser or context. Use your phone's native camera shutter below.</p>
+        </div>
+      </div>
+      <canvas id="camCanvas" hidden></canvas>
+
+      <div class="cam-controls">
+        <label class="btn btn-outline" style="cursor:pointer;flex-direction:row;">
+          📱 Native Camera / Photo
+          <input type="file" id="camFileInput" accept="image/*" capture="environment" hidden />
+        </label>
+        <div id="camLiveBtns" style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-outline" id="camFlipBtn">↻ Flip Camera</button>
+          <button type="button" class="btn btn-primary" id="camShutterBtn">● Capture Photo</button>
+        </div>
+        <div id="camReviewBtns" hidden style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-outline" id="camRetakeBtn">↺ Retake</button>
+          <button type="button" class="btn btn-outline" id="camAttachOnlyBtn">Attach Only</button>
+          <button type="button" class="btn btn-primary" id="camAnalyzeBtn">✦ Extract &amp; Analyze</button>
+        </div>
+      </div>
+
+      <div class="info-callout" style="margin-top:12px;">
+        <strong>How this works:</strong> All photos stay 100% on your device. In this offline demo PWA, capture extraction uses simulated sample readings so you can pitch the full flow anywhere. Production runs on-device <strong>MedGemma 2 E4B</strong> vision via <code>LiteRT-LM</code> to read real monitor digits, lab reports, ECG traces, and radiology films.
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Stack -->
+  <div id="toastStack" class="toast-stack"></div>
+
+  <script src="./demo-data.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

@@ -1,0 +1,32 @@
+{
+  "name": "AyuYukti — Health Intelligence Demo",
+  "short_name": "AyuYukti",
+  "description": "AyuYukti (आयुयुक्ति) unifies kiosk vitals, blood reports, ECG, and X-Ray/Ultrasound/CT/MRI images & reports with MedGemma AI. Offline-ready interactive demo.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b1220",
+  "theme_color": "#0f766e",
+  "categories": ["medical", "health", "productivity"],
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

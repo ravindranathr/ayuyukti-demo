@@ -1,0 +1,1491 @@
+/* AyuYukti (आयुयुक्ति) — Offline-First Demo PWA */
+
+const STORAGE_KEY = "ayuyukti_demo_pwa_state_v2";
+
+let deferredInstallPrompt = null;
+let tourIndex = 0;
+
+function clone(obj) {
+  return JSON.parse(JSON.stringify(obj));
+}
+
+function loadState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed?.scenarios?.length) return parsed;
+    }
+  } catch { /* ignore */ }
+  return {
+    scenarios: clone(window.DEFAULT_SCENARIOS),
+    activeId: window.DEFAULT_SCENARIOS[0].id,
+    activeTab: "overview",
+    analyses: {},
+  };
+}
+
+let state = loadState();
+let isStreaming = false;
+let streamLog = [];
+
+function saveState() {
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch { /* ignore quota */ }
+}
+
+function activeScenario() {
+  return state.scenarios.find((s) => s.id === state.activeId) || state.scenarios[0];
+}
+
+function esc(v) {
+  return String(v ?? "").replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[c]));
+}
+
+function toast(msg, type = "ok") {
+  const stack = document.getElementById("toastStack");
+  const el = document.createElement("div");
+  el.className = `toast ${type}`;
+  el.textContent = msg;
+  stack.appendChild(el);
+  setTimeout(() => el.remove(), 3400);
+}
+
+// ---------- Clinical Classification Helpers ----------
+function classifyLab(input) {
+  const rawName = String(input.name || "").trim();
+  const key = rawName.toLowerCase();
+  let canon = rawName;
+  let ref = null;
+  for (const [k, info] of Object.entries(window.LAB_REFS)) {
+    if (k.toLowerCase() === key || info.aliases.includes(key)) {
+      canon = k;
+      ref = info;
+      break;
+    }
+  }
+  const value = Number(input.value);
+  const unit = input.unit || ref?.unit || "";
+  const category = input.category || ref?.category || "General";
+  const low = ref ? ref.low : null;
+  const high = ref ? ref.high : null;
+  let flag = "unknown";
+  if (ref) {
+    if (ref.critLow != null && value < ref.critLow) flag = "critical_low";
+    else if (ref.critHigh != null && value > ref.critHigh) flag = "critical_high";
+    else if (low != null && value < low) flag = "low";
+    else if (high != null && value > high) flag = "high";
+    else flag = "normal";
+  }
+  return { name: canon, value, unit, category, low, high, flag };
+}
+
+function deriveVitals(v) {
+  const out = { map: null, bmi: null, bmiCat: "", flags: {} };
+  if (v.bp_systolic != null && v.bp_diastolic != null) {
+    out.map = Math.round((v.bp_systolic + 2 * v.bp_diastolic) / 3);
+    if (v.bp_systolic >= 180 || v.bp_diastolic >= 120) out.flags.bp = "critical";
+    else if (v.bp_systolic >= 140 || v.bp_diastolic >= 90) out.flags.bp = "high";
+    else if (v.bp_systolic >= 130 || v.bp_diastolic >= 80) out.flags.bp = "elevated";
+    else if (v.bp_systolic < 90 || v.bp_diastolic < 60) out.flags.bp = "low";
+    else out.flags.bp = "normal";
+  }
+  if (v.heart_rate != null) {
+    out.flags.hr = (v.heart_rate > 120 || v.heart_rate < 45) ? "critical" : (v.heart_rate > 100 ? "high" : (v.heart_rate < 60 ? "low" : "normal"));
+  }
+  if (v.spo2 != null) {
+    out.flags.spo2 = v.spo2 < 90 ? "critical" : (v.spo2 < 95 ? "high" : "normal");
+  }
+  if (v.temperature_c != null) {
+    out.flags.temp = v.temperature_c >= 39.5 ? "critical" : (v.temperature_c >= 37.8 ? "warning" : "normal");
+  }
+  if (v.weight_kg && v.height_cm) {
+    const bmi = v.weight_kg / ((v.height_cm / 100) ** 2);
+    out.bmi = Math.round(bmi * 10) / 10;
+    out.bmiCat = bmi < 18.5 ? "Underweight" : bmi < 25 ? "Normal" : bmi < 30 ? "Overweight" : "Obese";
+    out.flags.bmi = bmi >= 30 ? "high" : bmi >= 25 ? "elevated" : bmi < 18.5 ? "low" : "normal";
+  }
+  return out;
+}
+
+function classifyEcg(ecg) {
+  const flags = [];
+  if (!ecg) return { status: "info", flags };
+  if (ecg.hr > 100) flags.push("Tachycardia");
+  if (ecg.hr < 60) flags.push("Bradycardia");
+  if (ecg.qtcMs > 460) flags.push("Prolonged QTc");
+  if (ecg.prMs > 200) flags.push("Prolonged PR");
+  if (ecg.qrsMs > 120) flags.push("Wide QRS");
+  const stLow = (ecg.stSegment || "").toLowerCase();
+  const rhythmLow = (ecg.rhythm || "").toLowerCase();
+  if (stLow.includes("depression") || stLow.includes("elevation") || stLow.includes("inversion")) {
+    flags.push("ST-T Change");
+  }
+  if (rhythmLow.includes("fibrillation") || rhythmLow.includes("flutter")) {
+    flags.push("Arrhythmia");
+  }
+  let status = "normal";
+  if (flags.includes("ST-T Change") || flags.includes("Arrhythmia") || flags.includes("Prolonged QTc")) status = "critical";
+  else if (flags.length > 0) status = "warning";
+  return { status, flags };
+}
+
+function badge(flag) {
+  const f = (flag || "info").toLowerCase();
+  return `<span class="badge b-${esc(f)}">${esc(f.replace(/_/g, " "))}</span>`;
+}
+
+// ---------- PWA Setup ----------
+function setupPWA() {
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  }
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    const btn = document.getElementById("installBtn");
+    if (btn) btn.textContent = "⬇ Install AyuYukti Now";
+  });
+  window.addEventListener("online", updateOnlineBadge);
+  window.addEventListener("offline", updateOnlineBadge);
+  updateOnlineBadge();
+}
+
+function updateOnlineBadge() {
+  const el = document.getElementById("offlineBadge");
+  if (!el) return;
+  el.textContent = navigator.onLine ? "● Offline-Ready" : "● Running Offline";
+}
+
+async function triggerInstall() {
+  if (deferredInstallPrompt) {
+    deferredInstallPrompt.prompt();
+    const { outcome } = await deferredInstallPrompt.userChoice;
+    if (outcome === "accepted") toast("AyuYukti installed to your device!", "ok");
+    deferredInstallPrompt = null;
+  } else {
+    toast("To install: browser menu → 'Install app' (Chrome/Edge) or Share → 'Add to Home Screen' (iOS).", "ok");
+  }
+}
+
+// ---------- Global Bindings ----------
+function bindGlobal() {
+  document.querySelectorAll("[data-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+  });
+  document.querySelectorAll("[data-close]").forEach((btn) => {
+    btn.addEventListener("click", () => closeModal(btn.dataset.close));
+  });
+  document.getElementById("mobileScenarioSelect").addEventListener("change", (e) => {
+    selectScenario(e.target.value);
+  });
+  document.getElementById("heroAnalyzeBtn").addEventListener("click", () => {
+    switchTab("analysis");
+    runSimulatedAnalysis();
+  });
+  document.getElementById("openCameraBtn").addEventListener("click", () => openCameraModal());
+  document.getElementById("camCategory").addEventListener("change", updateCameraUiForCategory);
+  document.getElementById("camShutterBtn").addEventListener("click", captureFromLiveVideo);
+  document.getElementById("camFlipBtn").addEventListener("click", flipCamera);
+  document.getElementById("camRetakeBtn").addEventListener("click", resetCameraToLive);
+  document.getElementById("camAttachOnlyBtn").addEventListener("click", () => commitCapturedPhoto(false));
+  document.getElementById("camAnalyzeBtn").addEventListener("click", () => commitCapturedPhoto(true));
+  document.getElementById("camFileInput").addEventListener("change", handleNativeCameraFile);
+  document.getElementById("exportReportBtn").addEventListener("click", () => openModal("exportModal"));
+  document.getElementById("dlHtmlBtn").addEventListener("click", () => exportReport("html"));
+  document.getElementById("dlMdBtn").addEventListener("click", () => exportReport("md"));
+  document.getElementById("dlJsonBtn").addEventListener("click", () => exportReport("json"));
+  document.getElementById("openArchBtn").addEventListener("click", () => openModal("archModal"));
+  document.getElementById("installBtn").addEventListener("click", triggerInstall);
+  document.getElementById("resetDemoBtn").addEventListener("click", () => {
+    if (!confirm("Reset all AyuYukti demo scenarios and edits to defaults?")) return;
+    localStorage.removeItem(STORAGE_KEY);
+    state = loadState();
+    renderAll();
+    toast("Demo reset to clean defaults.", "ok");
+  });
+
+  // Guided Tour
+  document.getElementById("openTourBtn").addEventListener("click", () => { tourIndex = 0; renderTour(); openModal("tourModal"); });
+  document.getElementById("tourPrevBtn").addEventListener("click", () => { if (tourIndex > 0) { tourIndex--; renderTour(); } });
+  document.getElementById("tourNextBtn").addEventListener("click", () => {
+    if (tourIndex < window.TOUR_STEPS.length - 1) { tourIndex++; renderTour(); }
+    else { closeModal("tourModal"); toast("Walkthrough complete — ready for customer Q&A!", "ok"); }
+  });
+
+  // Viewer controls
+  ["vBright", "vContrast", "vZoom", "vInvert", "vAnnot"].forEach((id) => {
+    document.getElementById(id).addEventListener("input", applyViewer);
+  });
+  document.getElementById("vReset").addEventListener("click", () => {
+    document.getElementById("vBright").value = 100;
+    document.getElementById("vContrast").value = 100;
+    document.getElementById("vZoom").value = 100;
+    document.getElementById("vInvert").checked = false;
+    document.getElementById("vAnnot").checked = true;
+    applyViewer();
+  });
+}
+
+function openModal(id) { document.getElementById(id).hidden = false; }
+function closeModal(id) {
+  document.getElementById(id).hidden = true;
+  if (id === "cameraModal") stopCameraStream();
+}
+
+function switchTab(tab) {
+  state.activeTab = tab;
+  saveState();
+  document.querySelectorAll("[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+  renderView();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function selectScenario(id) {
+  state.activeId = id;
+  streamLog = [];
+  saveState();
+  renderAll();
+}
+
+function renderTour() {
+  const step = window.TOUR_STEPS[tourIndex];
+  switchTab(step.tab);
+  document.getElementById("tourBody").innerHTML = `
+    <h3 style="margin:0 0 8px;color:#0f766e;">${step.title}</h3>
+    <p style="margin:0;font-size:14px;line-height:1.55;">${step.body}</p>
+  `;
+  document.getElementById("tourStepLabel").textContent = `Step ${tourIndex + 1} of ${window.TOUR_STEPS.length}`;
+  document.getElementById("tourPrevBtn").disabled = tourIndex === 0;
+  document.getElementById("tourNextBtn").textContent = tourIndex === window.TOUR_STEPS.length - 1 ? "Finish Tour" : "Next Step →";
+}
+
+// ---------- Rendering ----------
+function renderAll() {
+  renderScenarioList();
+  renderHeader();
+  document.querySelectorAll("[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === state.activeTab));
+  renderView();
+}
+
+function renderScenarioList() {
+  const list = document.getElementById("scenarioList");
+  list.innerHTML = state.scenarios.map((sc) => `
+    <button class="scenario-item ${sc.id === state.activeId ? "active" : ""}" data-sc="${esc(sc.id)}">
+      <div class="sc-top">
+        <span class="sc-name">${esc(sc.patient.full_name)}</span>
+        <span class="badge ${esc(sc.badgeClass)}">${esc(sc.badge)}</span>
+      </div>
+      <div class="sc-desc">${esc(sc.shortLabel)}</div>
+      <div class="sc-tags">${sc.tags.map((t) => `<span class="sc-tag">${esc(t)}</span>`).join("")}</div>
+    </button>
+  `).join("");
+  list.querySelectorAll("[data-sc]").forEach((b) => b.addEventListener("click", () => selectScenario(b.dataset.sc)));
+
+  const mobSel = document.getElementById("mobileScenarioSelect");
+  mobSel.innerHTML = state.scenarios.map((sc) => `<option value="${esc(sc.id)}" ${sc.id === state.activeId ? "selected" : ""}>${esc(sc.patient.full_name)} — ${esc(sc.shortLabel)}</option>`).join("");
+}
+
+function renderHeader() {
+  const sc = activeScenario();
+  const p = sc.patient;
+  document.getElementById("patientHeader").innerHTML = `
+    <h1>${esc(p.full_name)}</h1>
+    <div class="patient-meta">
+      <span>${p.age} yrs · ${esc(p.sex)}</span>
+      <span>ID: ${esc(p.mrn)}</span>
+      <span>Visit: <strong>${esc(sc.encounterDate)}</strong></span>
+      ${p.allergies && p.allergies !== "None documented" ? `<span class="badge b-high">Allergy: ${esc(p.allergies)}</span>` : ""}
+    </div>
+  `;
+}
+
+function renderView() {
+  const box = document.getElementById("viewContainer");
+  if (state.activeTab === "overview") { box.innerHTML = renderOverview(); bindOverview(); }
+  else if (state.activeTab === "labs") { box.innerHTML = renderLabs(); bindLabs(); }
+  else if (state.activeTab === "ecg") { box.innerHTML = renderEcg(); bindEcg(); }
+  else if (state.activeTab === "imaging") { box.innerHTML = renderImaging(); bindImaging(); }
+  else if (state.activeTab === "analysis") { box.innerHTML = renderAnalysis(); bindAnalysis(); }
+  else if (state.activeTab === "timeline") { box.innerHTML = renderTimeline(); }
+}
+
+// ---------- Tab 1: Kiosk Vitals ----------
+function renderOverview() {
+  const sc = activeScenario();
+  const v = sc.vitals;
+  const d = deriveVitals(v);
+  const flaggedLabs = sc.labs.map(classifyLab).filter((l) => !["normal", "unknown"].includes(l.flag)).length;
+  const ecgC = classifyEcg(sc.ecg);
+
+  return `
+    <div class="hero-banner">
+      <div>
+        <h2>AyuYukti · Unified Health View — ${esc(sc.shortLabel)}</h2>
+        <p>${esc(sc.chiefComplaint)}. Brings together <strong>Kiosk Vitals</strong>, <strong>Blood Report</strong>, <strong>ECG</strong>, and <strong>X-Ray / US / CT / MRI images &amp; reports</strong> into one clear clinical picture.</p>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn btn-light" id="bannerTourBtn">★ Guided Tour</button>
+        <button class="btn btn-primary" style="background:#0b1220;" id="bannerAnalyzeBtn">✦ Run AyuYukti AI</button>
+      </div>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi">
+        <div class="kpi-lbl">Blood Pressure</div>
+        <div class="kpi-val">${v.bp_systolic ?? "—"} / ${v.bp_diastolic ?? "—"}</div>
+        <div class="kpi-sub">${d.map ? `MAP ${d.map}` : ""} ${badge(d.flags.bp || "normal")}</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-lbl">Heart Rate</div>
+        <div class="kpi-val">${v.heart_rate ?? "—"} <small style="font-size:12px;">bpm</small></div>
+        <div class="kpi-sub">${badge(d.flags.hr || "normal")}</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-lbl">Oxygen (SpO₂)</div>
+        <div class="kpi-val">${v.spo2 ?? "—"}<small style="font-size:12px;">%</small></div>
+        <div class="kpi-sub">${badge(d.flags.spo2 || "normal")}</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-lbl">BMI</div>
+        <div class="kpi-val">${d.bmi ?? "—"}</div>
+        <div class="kpi-sub">${esc(d.bmiCat)} ${badge(d.flags.bmi || "normal")}</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-lbl">Blood Report</div>
+        <div class="kpi-val">${flaggedLabs} <small style="font-size:13px;color:var(--muted);">/ ${sc.labs.length}</small></div>
+        <div class="kpi-sub">Flagged markers</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-lbl">ECG Status</div>
+        <div class="kpi-val" style="font-size:16px;">${sc.ecg ? `${sc.ecg.hr} bpm` : "—"}</div>
+        <div class="kpi-sub">${badge(ecgC.status)}</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-lbl">Radiology &amp; Reports</div>
+        <div class="kpi-val">${sc.scans.length}</div>
+        <div class="kpi-sub">${esc(sc.scans.map((s) => s.modality).join(" · ") || "None")}</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Kiosk Vital Parameters (Live Editable)</h2>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <button type="button" class="btn btn-outline btn-sm" id="snapVitalsBtn">📷 Photo Vital Monitor</button>
+          <span class="muted small">Simulated stream from health kiosk sensors</span>
+        </div>
+      </div>
+      <form id="vitalsEditForm" class="form-grid">
+        <label>BP Systolic (mmHg)<input type="number" name="bp_systolic" value="${v.bp_systolic ?? ""}" /></label>
+        <label>BP Diastolic (mmHg)<input type="number" name="bp_diastolic" value="${v.bp_diastolic ?? ""}" /></label>
+        <label>Heart Rate (bpm)<input type="number" name="heart_rate" value="${v.heart_rate ?? ""}" /></label>
+        <label>SpO₂ (%)<input type="number" step="0.5" name="spo2" value="${v.spo2 ?? ""}" /></label>
+        <label>Temp (°C)<input type="number" step="0.1" name="temperature_c" value="${v.temperature_c ?? ""}" /></label>
+        <label>Resp Rate (/min)<input type="number" name="respiratory_rate" value="${v.respiratory_rate ?? ""}" /></label>
+        <label>Weight (kg)<input type="number" step="0.1" name="weight_kg" value="${v.weight_kg ?? ""}" /></label>
+        <label>Height (cm)<input type="number" step="0.5" name="height_cm" value="${v.height_cm ?? ""}" /></label>
+        <div style="grid-column:1 / -1; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-top:4px;">
+          <div class="muted small"><strong>History:</strong> ${esc(sc.patient.medical_history)}</div>
+          <button class="btn btn-primary" type="submit">Update Kiosk Vitals</button>
+        </div>
+      </form>
+      ${renderCapturedStrip(sc, "vitals_monitor")}
+    </div>
+  `;
+}
+
+function bindOverview() {
+  document.getElementById("bannerTourBtn").addEventListener("click", () => { tourIndex = 0; renderTour(); openModal("tourModal"); });
+  document.getElementById("bannerAnalyzeBtn").addEventListener("click", () => { switchTab("analysis"); runSimulatedAnalysis(); });
+  document.getElementById("snapVitalsBtn").addEventListener("click", () => openCameraModal("vitals_monitor"));
+  bindCapturedThumbs();
+  document.getElementById("vitalsEditForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const sc = activeScenario();
+    const f = e.target;
+    ["bp_systolic", "bp_diastolic", "heart_rate", "spo2", "temperature_c", "respiratory_rate", "weight_kg", "height_cm"].forEach((k) => {
+      sc.vitals[k] = f[k].value === "" ? null : Number(f[k].value);
+    });
+    saveState();
+    renderView();
+    toast("Kiosk vitals updated.", "ok");
+  });
+}
+
+// ---------- Tab 2: Blood Report ----------
+function renderLabs() {
+  const sc = activeScenario();
+  const labs = sc.labs.map(classifyLab);
+  const rows = labs.map((l, idx) => `
+    <tr>
+      <td>${esc(l.category)}</td>
+      <td><strong>${esc(l.name)}</strong></td>
+      <td>${esc(l.value)} ${esc(l.unit)}</td>
+      <td class="muted">${l.low != null ? `${l.low} – ${l.high}` : "—"}</td>
+      <td>${badge(l.flag)}</td>
+      <td><button class="btn btn-danger btn-sm" data-rm-lab="${idx}">Remove</button></td>
+    </tr>
+  `).join("");
+  const datalist = Object.keys(window.LAB_REFS).map((n) => `<option value="${esc(n)}">`).join("");
+
+  return `
+    <div class="split-2">
+      <div class="card">
+        <div class="card-head"><h3>Add Blood Marker</h3></div>
+        <form id="labAddForm" class="form-grid">
+          <label style="grid-column:1 / -1;">Parameter Name
+            <input list="refList" name="name" required placeholder="e.g. Hemoglobin, TSH, HbA1c" />
+            <datalist id="refList">${datalist}</datalist>
+          </label>
+          <label>Value<input type="number" step="any" name="value" required placeholder="12.4" /></label>
+          <div style="display:flex;align-items:flex-end;">
+            <button type="submit" class="btn btn-primary btn-full">+ Add Marker</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h3>Smart Report Text Import</h3>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-outline btn-sm" id="snapLabBtn">📷 Photo Report</button>
+            <button type="button" class="btn btn-outline btn-sm" id="fillSampleBtn">Fill Sample</button>
+          </div>
+        </div>
+        <form id="labPasteForm" style="display:flex;flex-direction:column;gap:8px;">
+          <textarea id="labPasteText" rows="4" placeholder="Paste blood report text, e.g.&#10;Hemoglobin: 11.4 g/dL&#10;HbA1c: 6.8%"></textarea>
+          <button type="submit" class="btn btn-primary">Extract &amp; Flag Values</button>
+        </form>
+        ${renderCapturedStrip(sc, "blood_report")}
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h2>Blood Report Parameters (${labs.length})</h2></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Category</th><th>Test</th><th>Value</th><th>Reference</th><th>Flag</th><th></th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+function bindLabs() {
+  document.getElementById("labAddForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    activeScenario().labs.push({
+      name: e.target.elements.name.value.trim(),
+      value: Number(e.target.elements.value.value),
+    });
+    saveState();
+    renderView();
+    toast("Lab parameter added.", "ok");
+  });
+  document.getElementById("fillSampleBtn").addEventListener("click", () => {
+    document.getElementById("labPasteText").value = window.SAMPLE_LAB_PASTE;
+  });
+  document.getElementById("snapLabBtn").addEventListener("click", () => openCameraModal("blood_report"));
+  bindCapturedThumbs();
+  document.getElementById("labPasteForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const extracted = parseLabText(document.getElementById("labPasteText").value);
+    if (!extracted.length) return toast("No recognized numeric parameters found.", "err");
+    const sc = activeScenario();
+    const map = new Map(sc.labs.map((l) => [classifyLab(l).name.toLowerCase(), l]));
+    extracted.forEach((l) => map.set(l.name.toLowerCase(), { name: l.name, value: l.value }));
+    sc.labs = [...map.values()];
+    saveState();
+    renderView();
+    toast(`Extracted & merged ${extracted.length} value(s).`, "ok");
+  });
+  document.querySelectorAll("[data-rm-lab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      activeScenario().labs.splice(Number(btn.dataset.rmLab), 1);
+      saveState();
+      renderView();
+    });
+  });
+}
+
+function parseLabText(raw) {
+  const found = [];
+  raw.split(/\r?\n/).forEach((line) => {
+    const lower = line.toLowerCase();
+    for (const [canon, info] of Object.entries(window.LAB_REFS)) {
+      const names = [canon.toLowerCase(), ...info.aliases];
+      for (const n of names) {
+        const re = new RegExp(`(?:^|[\\s,;\\|])${n.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\$&")}\\s*[:=\\t-]?\\s*(\\d+(?:\\.\\d+)?)`);
+        const m = lower.match(re);
+        if (m) {
+          found.push(classifyLab({ name: canon, value: Number(m[1]) }));
+          return;
+        }
+      }
+    }
+  });
+  return found;
+}
+
+// ---------- Tab 3: ECG ----------
+function renderEcg() {
+  const sc = activeScenario();
+  const ecg = sc.ecg || {
+    src: "./assets/demo-ecg-normal.png", rhythm: "Normal Sinus Rhythm",
+    hr: 78, prMs: 160, qrsMs: 90, qtcMs: 410, stSegment: "Isoelectric", axis: "Normal", interpretation: "",
+  };
+  const c = classifyEcg(ecg);
+
+  return `
+    <div class="card">
+      <div class="card-head">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <h2 style="margin:0;">12-Lead ECG Trace</h2>
+          ${badge(c.status)}
+          ${c.flags.map((f) => `<span class="badge b-warning">${esc(f)}</span>`).join("")}
+        </div>
+        <button class="btn btn-outline btn-sm" id="inspectEcgBtn">⤢ Inspect / Zoom Trace</button>
+      </div>
+      <div class="ecg-stage" id="ecgStageClick">
+        <img src="${esc(ecg.src)}" alt="ECG waveform preview" />
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h3>ECG Measurements &amp; Report (Editable)</h3>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary btn-sm" id="snapEcgBtn">📷 Capture ECG</button>
+          <label class="btn btn-outline btn-sm" style="cursor:pointer;flex-direction:row;">
+            ↑ Upload Image
+            <input type="file" id="ecgUploadInput" accept="image/*" hidden />
+          </label>
+        </div>
+      </div>
+      <form id="ecgForm" class="form-grid">
+        <label style="grid-column:span 2;">Rhythm Classification
+          <input type="text" name="rhythm" value="${esc(ecg.rhythm)}" />
+        </label>
+        <label>Heart Rate (bpm)<input type="number" name="hr" value="${ecg.hr ?? ""}" /></label>
+        <label>PR Interval (ms)<input type="number" name="prMs" value="${ecg.prMs ?? ""}" /></label>
+        <label>QRS Duration (ms)<input type="number" name="qrsMs" value="${ecg.qrsMs ?? ""}" /></label>
+        <label>QTc Interval (ms)<input type="number" name="qtcMs" value="${ecg.qtcMs ?? ""}" /></label>
+        <label>ST Segment / T-Wave<input type="text" name="stSegment" value="${esc(ecg.stSegment || "")}" /></label>
+        <label>Electrical Axis<input type="text" name="axis" value="${esc(ecg.axis || "")}" /></label>
+        <label style="grid-column:1 / -1;">ECG Report / Automated Interpretation
+          <textarea name="interpretation" rows="3">${esc(ecg.interpretation || "")}</textarea>
+        </label>
+        <div style="grid-column:1 / -1;display:flex;justify-content:flex-end;">
+          <button type="submit" class="btn btn-primary">Save ECG Data</button>
+        </div>
+      </form>
+    </div>
+  `;
+}
+
+function bindEcg() {
+  const openEcgViewer = () => {
+    const ecg = activeScenario().ecg;
+    if (!ecg) return;
+    activeViewerRoi = null;
+    document.getElementById("viewerTitle").textContent = "12-Lead ECG Preview";
+    document.getElementById("viewerSubtitle").textContent = `${ecg.rhythm} · HR ${ecg.hr} bpm · QTc ${ecg.qtcMs} ms`;
+    document.getElementById("viewerImg").src = ecg.src;
+    document.getElementById("viewerNote").innerHTML = `<strong>Interpretation:</strong><br/>${esc(ecg.interpretation || "")}`;
+    document.getElementById("vBright").value = 100;
+    document.getElementById("vContrast").value = 100;
+    document.getElementById("vZoom").value = 100;
+    document.getElementById("vInvert").checked = false;
+    document.getElementById("vAnnot").checked = false;
+    applyViewer();
+    openModal("viewerModal");
+  };
+  document.getElementById("inspectEcgBtn").addEventListener("click", openEcgViewer);
+  document.getElementById("ecgStageClick").addEventListener("click", openEcgViewer);
+  document.getElementById("snapEcgBtn").addEventListener("click", () => openCameraModal("ecg"));
+
+  document.getElementById("ecgUploadInput").addEventListener("change", (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      activeScenario().ecg.src = reader.result;
+      saveState();
+      renderView();
+      toast("ECG image loaded locally.", "ok");
+    };
+    reader.readAsDataURL(file);
+  });
+
+  document.getElementById("ecgForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const ecg = activeScenario().ecg;
+    ecg.rhythm = f.rhythm.value.trim();
+    ecg.hr = Number(f.hr.value);
+    ecg.prMs = Number(f.prMs.value);
+    ecg.qrsMs = Number(f.qrsMs.value);
+    ecg.qtcMs = Number(f.qtcMs.value);
+    ecg.stSegment = f.stSegment.value.trim();
+    ecg.axis = f.axis.value.trim();
+    ecg.interpretation = f.interpretation.value.trim();
+    saveState();
+    renderView();
+    toast("ECG report updated.", "ok");
+  });
+}
+
+// ---------- Tab 4: Radiology Images + Reports ----------
+function renderImaging() {
+  const sc = activeScenario();
+  const cards = sc.scans.map((img, idx) => `
+    <div class="scan-card">
+      <div class="scan-thumb-wrap" data-open-scan="${esc(img.id)}">
+        <img class="scan-thumb" src="${esc(img.src)}" alt="${esc(img.bodyRegion)}" />
+        <span class="scan-mod-tag">${esc(img.modality)}</span>
+        <span class="modal-badge">${esc((img.reportStatus || "info").toUpperCase())}</span>
+      </div>
+      <div class="scan-body">
+        <strong>${esc(img.bodyRegion)}</strong>
+        <div class="report-box">
+          <strong class="lbl">Radiology Report · Findings</strong>
+          <textarea rows="2" data-rep-findings="${idx}" placeholder="Paste or edit scan findings…">${esc(img.reportFindings || img.note || "")}</textarea>
+          <strong class="lbl">Impression</strong>
+          <textarea rows="2" data-rep-impression="${idx}" placeholder="Paste or edit radiologist impression…">${esc(img.reportImpression || "")}</textarea>
+        </div>
+        <div class="scan-foot">
+          <button class="btn btn-outline btn-sm" data-open-scan="${esc(img.id)}">Inspect Image</button>
+          <button class="btn btn-danger btn-sm" data-del-scan="${esc(img.id)}">Remove</button>
+        </div>
+      </div>
+    </div>
+  `).join("");
+
+  return `
+    <div class="card">
+      <div class="card-head">
+        <h2>Add Radiology Study &amp; Report (X-Ray, US, CT, MRI)</h2>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary btn-sm" id="snapRadImgBtn">📷 Snap Scan</button>
+          <button type="button" class="btn btn-outline btn-sm" id="snapRadRepBtn">📷 Snap Report</button>
+        </div>
+      </div>
+      <form id="scanUploadForm" class="form-grid">
+        <label>Modality
+          <select name="modality"><option>X-ray</option><option>Ultrasound</option><option>CT</option><option>MRI</option></select>
+        </label>
+        <label>Body Region
+          <input type="text" name="bodyRegion" required placeholder="e.g. Chest PA, Brain FLAIR" value="Chest PA" />
+        </label>
+        <label>Report Status
+          <select name="reportStatus"><option value="normal">Normal</option><option value="warning">Warning / Follow-up</option><option value="high">Abnormal / Urgent</option></select>
+        </label>
+        <label>Scan Image (PNG / JPG)
+          <input type="file" name="file" accept="image/*" required />
+        </label>
+        <label style="grid-column:1 / -1;">Radiology Report — Findings
+          <textarea name="reportFindings" rows="2" placeholder="Paste written findings from radiology report…"></textarea>
+        </label>
+        <label style="grid-column:1 / -1;">Radiology Report — Impression
+          <textarea name="reportImpression" rows="2" placeholder="Paste radiologist impression / conclusion…"></textarea>
+        </label>
+        <div style="grid-column:1 / -1; display:flex; justify-content:flex-end;">
+          <button class="btn btn-primary" type="submit">Add Study &amp; Report</button>
+        </div>
+      </form>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Attached Radiology Studies &amp; Reports (${sc.scans.length})</h2>
+        <span class="muted small">Edits to report text auto-save</span>
+      </div>
+      <div class="scan-grid">${cards}</div>
+    </div>
+  `;
+}
+
+function bindImaging() {
+  document.getElementById("snapRadImgBtn").addEventListener("click", () => openCameraModal("radiology_image"));
+  document.getElementById("snapRadRepBtn").addEventListener("click", () => openCameraModal("radiology_report"));
+  document.getElementById("scanUploadForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const file = f.file.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      activeScenario().scans.push({
+        id: `sc-${Date.now()}`,
+        modality: f.modality.value,
+        bodyRegion: f.bodyRegion.value.trim(),
+        reportStatus: f.reportStatus.value,
+        reportFindings: f.reportFindings.value.trim() || "User-uploaded study for local review.",
+        reportImpression: f.reportImpression.value.trim(),
+        src: reader.result,
+        roi: null,
+      });
+      saveState();
+      renderView();
+      toast("Radiology study & report added.", "ok");
+    };
+    reader.readAsDataURL(file);
+  });
+
+  document.querySelectorAll("[data-rep-findings]").forEach((ta) => {
+    ta.addEventListener("change", () => {
+      activeScenario().scans[Number(ta.dataset.repFindings)].reportFindings = ta.value;
+      saveState();
+      toast("Findings saved.", "ok");
+    });
+  });
+  document.querySelectorAll("[data-rep-impression]").forEach((ta) => {
+    ta.addEventListener("change", () => {
+      activeScenario().scans[Number(ta.dataset.repImpression)].reportImpression = ta.value;
+      saveState();
+      toast("Impression saved.", "ok");
+    });
+  });
+
+  document.querySelectorAll("[data-open-scan]").forEach((el) => {
+    el.addEventListener("click", () => openViewer(el.dataset.openScan));
+  });
+  document.querySelectorAll("[data-del-scan]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const sc = activeScenario();
+      sc.scans = sc.scans.filter((s) => s.id !== el.dataset.delScan);
+      saveState();
+      renderView();
+    });
+  });
+}
+
+let activeViewerRoi = null;
+function openViewer(scanId) {
+  const scan = activeScenario().scans.find((s) => s.id === scanId);
+  if (!scan) return;
+  activeViewerRoi = scan.roi || null;
+  document.getElementById("viewerTitle").textContent = `${scan.modality} — ${scan.bodyRegion}`;
+  document.getElementById("viewerSubtitle").textContent = "Simulated radiology preview + associated report";
+  document.getElementById("viewerImg").src = scan.src;
+  document.getElementById("viewerNote").innerHTML = `
+    <strong>Findings:</strong><br/>${esc(scan.reportFindings || "—")}<br/><br/>
+    <strong>Impression:</strong><br/>${esc(scan.reportImpression || "—")}
+  `;
+  document.getElementById("vBright").value = 100;
+  document.getElementById("vContrast").value = 100;
+  document.getElementById("vZoom").value = 100;
+  document.getElementById("vInvert").checked = false;
+  document.getElementById("vAnnot").checked = Boolean(activeViewerRoi);
+  applyViewer();
+  openModal("viewerModal");
+}
+
+function applyViewer() {
+  const b = document.getElementById("vBright").value;
+  const c = document.getElementById("vContrast").value;
+  const z = document.getElementById("vZoom").value;
+  const inv = document.getElementById("vInvert").checked ? 100 : 0;
+  const annot = document.getElementById("vAnnot").checked;
+  document.getElementById("vBrightLbl").textContent = `${b}%`;
+  document.getElementById("vContrastLbl").textContent = `${c}%`;
+  document.getElementById("vZoomLbl").textContent = `${z}%`;
+  const img = document.getElementById("viewerImg");
+  img.style.filter = `brightness(${b}%) contrast(${c}%) invert(${inv}%)`;
+  img.style.transform = `scale(${z / 100})`;
+  const roi = document.getElementById("viewerOverlay");
+  if (annot && activeViewerRoi) {
+    roi.hidden = false;
+    roi.style.left = activeViewerRoi.left;
+    roi.style.top = activeViewerRoi.top;
+    roi.style.width = activeViewerRoi.width;
+    roi.style.height = activeViewerRoi.height;
+  } else {
+    roi.hidden = true;
+  }
+}
+
+// ---------- Tab 5: AyuYukti Cross-Modal AI Synthesis ----------
+function buildDemoAnalysis(sc) {
+  const v = sc.vitals;
+  const d = deriveVitals(v);
+  const labs = sc.labs.map(classifyLab);
+  const map = Object.fromEntries(labs.map((l) => [l.name, l]));
+  const abnormal = labs.filter((l) => !["normal", "unknown"].includes(l.flag));
+  const ecgC = classifyEcg(sc.ecg);
+  const redFlags = [];
+  const findings = [];
+  const conditions = [];
+  const steps = [];
+  let score = 0;
+
+  if (d.flags.bp === "critical") {
+    score += 4;
+    redFlags.push(`Critical kiosk BP (${v.bp_systolic}/${v.bp_diastolic} mmHg) — urgent hypertensive assessment required.`);
+  } else if (d.flags.bp === "high") {
+    score += 2;
+    conditions.push({ name: "Elevated / Uncontrolled Hypertension", level: "High", rationale: `Kiosk BP ${v.bp_systolic}/${v.bp_diastolic} mmHg (MAP ${d.map}).` });
+  }
+  if (v.spo2 != null && v.spo2 < 95) {
+    score += 2;
+    redFlags.push(`Reduced oxygen saturation (SpO₂ ${v.spo2}%) — correlate with chest imaging & exam.`);
+  }
+  if (ecgC.status === "critical") {
+    score += 4;
+    redFlags.push(`ECG alert (${ecgC.flags.join(", ")}): ${sc.ecg.stSegment || sc.ecg.rhythm} — urgent cardiology review advised.`);
+  }
+  if (map["Troponin I"]?.value > 0.04) {
+    score += 3;
+    redFlags.push(`Troponin I elevated (${map["Troponin I"].value} ng/mL) paired with ECG findings — rule out acute demand ischemia / ACS.`);
+  }
+  if (map["Potassium"]?.value > 5.1) {
+    score += 2;
+    redFlags.push(`Hyperkalemia (K+ ${map["Potassium"].value} mEq/L) with reduced eGFR — monitor ECG & renal function closely.`);
+  }
+
+  abnormal.forEach((l) => {
+    const sev = l.flag.includes("critical") ? "critical" : l.flag === "high" ? "high" : "warning";
+    findings.push({ area: l.category, text: `${l.name}: ${l.value} ${l.unit} (${l.flag.replace("_", " ")})`, ref: l.low != null ? `ref ${l.low}–${l.high}` : "", sev });
+  });
+
+  if (sc.ecg) {
+    findings.push({
+      area: "ECG",
+      text: `${sc.ecg.rhythm} · HR ${sc.ecg.hr} bpm · QTc ${sc.ecg.qtcMs} ms`,
+      ref: sc.ecg.stSegment || "",
+      sev: ecgC.status === "critical" ? "critical" : ecgC.status === "warning" ? "warning" : "normal",
+    });
+  }
+
+  if (map["HbA1c"]?.value >= 6.5) {
+    score += 1;
+    conditions.push({ name: "Type 2 Diabetes / Hyperglycemia Pattern", level: "High", rationale: `HbA1c ${map["HbA1c"].value}% & Fasting Glucose ${map["Fasting Glucose"]?.value ?? "—"} mg/dL.` });
+    steps.push("Confirm glycemic control with repeat HbA1c and cardiometabolic risk counseling.");
+  }
+  if (map["LDL"]?.value >= 130) {
+    conditions.push({ name: "Atherogenic Dyslipidemia", level: "Moderate", rationale: `LDL ${map["LDL"].value} mg/dL${map["Triglycerides"] ? `, TG ${map["Triglycerides"].value} mg/dL` : ""}.` });
+    steps.push("Evaluate 10-year cardiovascular risk and optimize lipid-lowering plan.");
+  }
+  if (map["WBC"]?.value > 11 || map["CRP"]?.value > 5) {
+    score += 1;
+    conditions.push({ name: "Possible Lower Respiratory Tract Infection", level: "Moderate", rationale: `Cross-modal match: WBC ${map["WBC"]?.value ?? "—"} & CRP ${map["CRP"]?.value ?? "—"} mg/L + SpO₂ ${v.spo2}% + Chest X-ray report opacity.` });
+    steps.push("Clinician correlation for early pneumonia, antimicrobial selection (check allergies!), and follow-up imaging.");
+  }
+  if (map["ALT (SGPT)"]?.value > 56) {
+    conditions.push({ name: "Metabolic-Associated Steatotic Liver Disease (MASLD)", level: "Moderate", rationale: `ALT ${map["ALT (SGPT)"].value} U/L correlates directly with abdominal ultrasound report (hepatic steatosis).` });
+  }
+  if (map["TSH"]?.value > 4.0) {
+    score += 1;
+    conditions.push({ name: "Primary Hypothyroidism / Autoimmune Thyroiditis", level: "High", rationale: `TSH ${map["TSH"].value} mIU/L + low Free T4 (${map["Free T4"]?.value ?? "—"}) + heterogeneous thyroid ultrasound report.` });
+    steps.push("Consider anti-TPO antibody test and clinician review for thyroid hormone replacement.");
+  }
+  if (map["Hemoglobin"]?.value < 12.0) {
+    score += 1;
+    conditions.push({ name: "Iron-Deficiency / Nutritional Anemia", level: "High", rationale: `Hemoglobin ${map["Hemoglobin"].value} g/dL${map["Ferritin"] ? `, Ferritin ${map["Ferritin"].value} ng/mL` : ""}.` });
+    steps.push("Evaluate iron repletion, Vitamin B12/folate, and underlying cause of anemia.");
+  }
+  if (map["eGFR"]?.value < 60) {
+    score += 2;
+    conditions.push({ name: "Acute-on-Chronic Renal Decline (CKD Progression)", level: "High", rationale: `Creatinine ${map["Creatinine"]?.value} mg/dL, eGFR ${map["eGFR"].value} mL/min (falling trend).` });
+    steps.push("Urgent nephrology review of renal decline, potassium, and blood pressure medications.");
+  }
+  if (map["Vitamin D"]?.value < 30) {
+    conditions.push({ name: "Vitamin D Insufficiency", level: "Moderate", rationale: `25-OH Vitamin D ${map["Vitamin D"].value} ng/mL.` });
+  }
+  if (!steps.length) steps.push("Review summary with attending clinician and schedule appropriate follow-up.");
+
+  const overallRisk = score >= 5 ? "Urgent" : score >= 3 ? "Elevated" : score >= 1 ? "Moderate" : "Low";
+  const imgObs = sc.scans.map((s) => ({
+    modality: s.modality,
+    region: s.bodyRegion,
+    text: s.reportImpression || s.reportFindings || "Attached for clinician correlation.",
+  }));
+
+  return {
+    generatedAt: new Date().toLocaleString(),
+    overallRisk,
+    summary: `AyuYukti (simulated MedGemma synthesis) for ${sc.patient.full_name} (${sc.patient.age}y ${sc.patient.sex}): integrated kiosk vitals, ${labs.length} blood markers (${abnormal.length} flagged), 12-lead ECG (${ecgC.status.toUpperCase()}), ${sc.scans.length} radiology scan(s) with written reports, and ${sc.history.length} longitudinal visit(s). Estimated triage priority: ${overallRisk}.`,
+    redFlags,
+    conditions,
+    findings,
+    imagingObs: imgObs,
+    steps,
+  };
+}
+
+function renderAnalysis() {
+  const sc = activeScenario();
+  const anl = state.analyses[sc.id];
+
+  let streamHtml = "";
+  if (isStreaming || streamLog.length) {
+    streamHtml = `<div class="stream-panel">${streamLog.map((item) => `
+      <div class="stream-step ${item.done ? "done" : "active"}">
+        ${item.done ? "✓" : `<span class="spinner"></span>`} <span>${esc(item.text)}</span>
+      </div>
+    `).join("")}</div>`;
+  }
+
+  let bodyHtml = `<div class="card" style="text-align:center;padding:34px;">
+    <h3 style="margin:0 0 6px;">Ready for AyuYukti Cross-Modal Synthesis</h3>
+    <p class="muted" style="max-width:560px;margin:0 auto 14px;">Synthesizes <strong>kiosk vitals</strong>, <strong>${sc.labs.length} blood markers</strong>, <strong>12-lead ECG</strong>, <strong>${sc.scans.length} radiology image(s) &amp; written reports</strong>, and <strong>${sc.history.length} prior visit(s)</strong> (simulated MedGemma demo).</p>
+    <button class="btn btn-primary" id="runSimBtn">✦ Run AyuYukti AI Synthesis</button>
+  </div>`;
+
+  if (anl && !isStreaming) {
+    bodyHtml = `
+      <div class="card">
+        <div class="card-head">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <h2 style="margin:0;">AyuYukti Integrated Assessment</h2>
+            ${badge(anl.overallRisk)}
+          </div>
+          <span class="muted small">Simulated MedGemma · ${esc(anl.generatedAt)}</span>
+        </div>
+
+        ${anl.redFlags.length ? `
+          <div class="alert-red">
+            <strong>Red Flags Highlighted for Priority Review:</strong>
+            <ul style="margin:6px 0 0;padding-left:18px;">${anl.redFlags.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>
+          </div>
+        ` : ""}
+
+        <p style="font-size:14px;">${esc(anl.summary)}</p>
+
+        <div class="split-2">
+          <div>
+            <h3>Synthesized Conditions (For Clinician Review)</h3>
+            ${anl.conditions.map((c) => `
+              <div class="finding ${c.level === "High" ? "high" : "warning"}">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                  <strong>${esc(c.name)}</strong>
+                  <span class="badge ${c.level === "High" ? "b-high" : "b-moderate"}">${esc(c.level)}</span>
+                </div>
+                <div class="muted small" style="margin-top:3px;">${esc(c.rationale)}</div>
+              </div>
+            `).join("")}
+          </div>
+          <div>
+            <h3>Flagged Blood &amp; ECG Evidence</h3>
+            ${anl.findings.map((f) => `
+              <div class="finding ${esc(f.sev)}">
+                <strong>${esc(f.area)}:</strong> ${esc(f.text)}
+                <div class="muted small">${esc(f.ref)}</div>
+              </div>
+            `).join("") || `<p class="muted">All parameters within reference ranges.</p>`}
+          </div>
+        </div>
+
+        <h3 style="margin-top:16px;">Radiology Image &amp; Report Correlation</h3>
+        <ul>${anl.imagingObs.map((o) => `<li><strong>${esc(o.modality)} (${esc(o.region)}):</strong> ${esc(o.text)}</li>`).join("")}</ul>
+
+        <h3>Suggested Next Steps</h3>
+        <ul>${anl.steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>
+
+        <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-outline btn-sm" id="runSimBtn">↻ Re-run Synthesis</button>
+          <button class="btn btn-primary btn-sm" id="openExportFromAnl">⬇ Export AyuYukti Report</button>
+        </div>
+      </div>
+    `;
+  }
+
+  return `${streamHtml}${bodyHtml}`;
+}
+
+function bindAnalysis() {
+  document.getElementById("runSimBtn")?.addEventListener("click", runSimulatedAnalysis);
+  document.getElementById("openExportFromAnl")?.addEventListener("click", () => openModal("exportModal"));
+}
+
+async function runSimulatedAnalysis() {
+  if (isStreaming) return;
+  const sc = activeScenario();
+  isStreaming = true;
+  const phases = [
+    `[1/6] Ingesting kiosk vitals (BP ${sc.vitals.bp_systolic}/${sc.vitals.bp_diastolic}, SpO₂ ${sc.vitals.spo2}%, HR ${sc.vitals.heart_rate})…`,
+    `[2/6] Checking ${sc.labs.length} blood report parameters against reference ranges…`,
+    `[3/6] Analyzing 12-lead ECG trace & intervals (${sc.ecg?.rhythm || "N/A"})…`,
+    `[4/6] Reading ${sc.scans.length} radiology scan(s) & written reports (${sc.scans.map((s) => s.modality).join(", ")})…`,
+    `[5/6] Correlating trends across ${sc.history.length} prior visit(s)…`,
+    `[6/6] Completing AyuYukti cross-modal synthesis (simulated MedGemma)…`,
+  ];
+  streamLog = [];
+  renderView();
+  for (let i = 0; i < phases.length; i++) {
+    streamLog.push({ text: phases[i], done: false });
+    renderView();
+    await new Promise((r) => setTimeout(r, 340));
+    streamLog[i].done = true;
+  }
+  state.analyses[sc.id] = buildDemoAnalysis(sc);
+  isStreaming = false;
+  saveState();
+  renderView();
+  toast("AyuYukti synthesis complete.", "ok");
+}
+
+// ---------- Tab 6: Timeline SVG Charts ----------
+function svgLine(title, pts, unit, refHigh, color = "#0f766e") {
+  if (!pts.length) return "";
+  const W = 360, H = 155, pL = 40, pR = 16, pT = 18, pB = 28;
+  const vals = pts.map((p) => p.val);
+  if (refHigh != null) vals.push(refHigh);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  if (lo === hi) { lo -= 1; hi += 1; }
+  const pad = (hi - lo) * 0.16;
+  lo -= pad; hi += pad;
+  const x = (i) => pts.length === 1 ? (W - pL - pR) / 2 + pL : pL + (i / (pts.length - 1)) * (W - pL - pR);
+  const y = (v) => pT + (1 - (v - lo) / (hi - lo)) * (H - pT - pB);
+  const path = pts.map((p, i) => `${i === 0 ? "M" : "L"}${x(i).toFixed(1)},${y(p.val).toFixed(1)}`).join(" ");
+  const ref = refHigh != null ? `<line x1="${pL}" y1="${y(refHigh).toFixed(1)}" x2="${W - pR}" y2="${y(refHigh).toFixed(1)}" stroke="#dc2626" stroke-dasharray="4 3" stroke-width="1"/><text x="${W - pR}" y="${y(refHigh) - 3}" text-anchor="end" font-size="9" fill="#dc2626">Limit ${refHigh}</text>` : "";
+  const dots = pts.map((p, i) => `
+    <circle cx="${x(i).toFixed(1)}" cy="${y(p.val).toFixed(1)}" r="4.5" fill="${color}" stroke="#fff" stroke-width="1.5"/>
+    <text x="${x(i).toFixed(1)}" y="${y(p.val) - 8}" text-anchor="middle" font-size="10" font-weight="700" fill="#0f172a">${p.val}</text>
+    <text x="${x(i).toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="9.5" fill="#64748b">${esc(p.date.slice(5))}</text>
+  `).join("");
+  return `<div class="card chart-card">
+    <div style="display:flex;justify-content:space-between;margin-bottom:4px;"><strong style="font-size:13px;">${esc(title)}</strong><span class="muted small">${esc(unit)}</span></div>
+    <svg viewBox="0 0 ${W} ${H}">
+      <line x1="${pL}" y1="${pT}" x2="${pL}" y2="${H - pB}" stroke="#cbd5e1"/>
+      <line x1="${pL}" y1="${H - pB}" x2="${W - pR}" y2="${H - pB}" stroke="#cbd5e1"/>
+      ${ref}<path d="${path}" fill="none" stroke="${color}" stroke-width="2.5" stroke-linejoin="round"/>${dots}
+    </svg>
+  </div>`;
+}
+
+function renderTimeline() {
+  const sc = activeScenario();
+  const h = sc.history;
+  const rows = [...h].reverse().map((x) => `
+    <tr>
+      <td><strong>${esc(x.date)}</strong></td>
+      <td>${esc(x.complaint)}</td>
+      <td>${x.bp_sys}/${x.bp_dia}</td>
+      <td>${x.spo2}%</td>
+      <td>${x.bmi}</td>
+    </tr>
+  `).join("");
+
+  const charts = [
+    svgLine("Systolic BP", h.map((x) => ({ date: x.date, val: x.bp_sys })), "mmHg", 140, "#dc2626"),
+    svgLine("SpO₂", h.map((x) => ({ date: x.date, val: x.spo2 })), "%", null, "#0284c7"),
+  ];
+  ["HbA1c", "LDL", "Fasting Glucose", "Hemoglobin", "CRP", "ALT (SGPT)", "TSH", "Ferritin", "Creatinine", "eGFR"].forEach((metric) => {
+    const pts = h.filter((x) => x[metric] != null).map((x) => ({ date: x.date, val: x[metric] }));
+    if (pts.length >= 2) {
+      const ref = window.LAB_REFS[metric];
+      charts.push(svgLine(metric, pts, ref?.unit || "", ref?.high ?? null, "#0f766e"));
+    }
+  });
+
+  return `
+    <div class="card">
+      <div class="card-head"><h2>Longitudinal History (${h.length} visits)</h2></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Date</th><th>Reason for Visit</th><th>BP</th><th>SpO₂</th><th>BMI</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    </div>
+    <div class="chart-grid">${charts.join("")}</div>
+  `;
+}
+
+// ---------- Client-Side Report Exports ----------
+function exportReport(fmt) {
+  closeModal("exportModal");
+  const sc = activeScenario();
+  const labs = sc.labs.map(classifyLab);
+  const anl = state.analyses[sc.id] || buildDemoAnalysis(sc);
+  const filename = `ayuyukti-report-${sc.id}-${sc.encounterDate}`;
+
+  if (fmt === "json") {
+    downloadBlob(`${filename}.json`, JSON.stringify({
+      brand: "AyuYukti (आयुयुक्ति)",
+      patient: sc.patient,
+      encounterDate: sc.encounterDate,
+      vitals: sc.vitals,
+      labs,
+      ecg: sc.ecg ? { ...sc.ecg, src: "[embedded]" } : null,
+      radiology: sc.scans.map(({ src, ...rest }) => rest),
+      analysis: anl,
+      disclaimer: window.AYUYUKTI_DISCLAIMER,
+    }, null, 2), "application/json");
+    toast("Downloaded AyuYukti JSON report.", "ok");
+    return;
+  }
+  if (fmt === "md") {
+    const md = [
+      `# AyuYukti (आयुयुक्ति) Health Intelligence Summary`,
+      `> ${window.AYUYUKTI_DISCLAIMER}`,
+      "",
+      `- **Patient:** ${sc.patient.full_name} (${sc.patient.age}y ${sc.patient.sex})`,
+      `- **Visit Date:** ${sc.encounterDate}`,
+      `- **Chief Complaint:** ${sc.chiefComplaint}`,
+      `- **Overall Priority:** ${anl.overallRisk}`,
+      "",
+      "## AI Integrated Summary",
+      anl.summary,
+      "",
+      "## Blood Report",
+      "| Parameter | Value | Reference | Flag |",
+      "| --- | --- | --- | --- |",
+      ...labs.map((l) => `| ${l.name} | ${l.value} ${l.unit} | ${l.low != null ? `${l.low}–${l.high}` : "—"} | ${l.flag.toUpperCase()} |`),
+      "",
+      "## ECG Summary",
+      sc.ecg ? `- **${sc.ecg.rhythm}** (HR ${sc.ecg.hr} bpm, PR ${sc.ecg.prMs} ms, QRS ${sc.ecg.qrsMs} ms, QTc ${sc.ecg.qtcMs} ms)\n- ST Segment: ${sc.ecg.stSegment}\n- Interpretation: ${sc.ecg.interpretation}` : "- Not attached.",
+      "",
+      "## Radiology Studies & Reports",
+      ...sc.scans.map((s) => `- **${s.modality} (${s.bodyRegion}):** *Findings:* ${s.reportFindings || "—"} | *Impression:* ${s.reportImpression || "—"}`),
+      "",
+      "## Synthesized Conditions",
+      ...anl.conditions.map((c) => `- **${c.name}** (${c.level}): ${c.rationale}`),
+      "",
+      "## Suggested Next Steps",
+      ...anl.steps.map((s) => `- ${s}`),
+    ].join("\n");
+    downloadBlob(`${filename}.md`, md, "text/markdown");
+    toast("Downloaded AyuYukti Markdown report.", "ok");
+    return;
+  }
+
+  const win = window.open("", "_blank");
+  if (!win) return toast("Allow popups to open printable report.", "err");
+  win.document.write(`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>${esc(filename)}</title>
+  <style>
+    body{font-family:-apple-system,Segoe UI,Roboto,sans-serif;color:#0f172a;padding:28px;max-width:880px;margin:auto;line-height:1.5}
+    h1{margin:0;color:#0f172a} h2{color:#0f766e;border-bottom:1px solid #cbd5e1;padding-bottom:4px;margin-top:22px}
+    .warn{background:#fef3c7;border:1px solid #fcd34d;padding:10px;border-radius:8px;font-size:12px;margin:12px 0}
+    table{width:100%;border-collapse:collapse;font-size:13px} th,td{padding:7px 8px;border-bottom:1px solid #e2e8f0;text-align:left}
+    th{background:#f8fafc;font-size:11px;text-transform:uppercase}
+    .btn{background:#0f766e;color:#fff;border:none;padding:8px 14px;border-radius:8px;cursor:pointer;float:right;font-weight:700}
+    @media print{.btn{display:none}}
+  </style></head><body>
+  <button class="btn" onclick="window.print()">Print / Save PDF</button>
+  <h1>AyuYukti <span style="color:#0f766e;font-size:18px;">आयुयुक्ति</span> — Health Intelligence Summary</h1>
+  <div style="color:#64748b;font-size:13px;">${esc(sc.patient.full_name)} · ${sc.patient.age}y ${esc(sc.patient.sex)} · ID ${esc(sc.patient.mrn)} · Visit ${esc(sc.encounterDate)} · Powered by MedGemma</div>
+  <div class="warn"><strong>Disclaimer:</strong> ${esc(window.AYUYUKTI_DISCLAIMER)}</div>
+  <h2>AI Integrated Summary (Priority: ${esc(anl.overallRisk)})</h2>
+  <p>${esc(anl.summary)}</p>
+  <h2>Blood Report</h2>
+  <table><thead><tr><th>Parameter</th><th>Result</th><th>Reference</th><th>Flag</th></tr></thead>
+  <tbody>${labs.map((l) => `<tr><td><strong>${esc(l.name)}</strong></td><td>${l.value} ${esc(l.unit)}</td><td>${l.low != null ? `${l.low}–${l.high}` : "—"}</td><td>${esc(l.flag.toUpperCase())}</td></tr>`).join("")}</tbody></table>
+  <h2>ECG Report</h2>
+  ${sc.ecg ? `<p><strong>${esc(sc.ecg.rhythm)}</strong> — HR ${sc.ecg.hr} bpm · PR ${sc.ecg.prMs} ms · QRS ${sc.ecg.qrsMs} ms · QTc ${sc.ecg.qtcMs} ms<br/><strong>ST Segment:</strong> ${esc(sc.ecg.stSegment)}<br/><strong>Interpretation:</strong> ${esc(sc.ecg.interpretation)}</p>` : "<p>Not attached.</p>"}
+  <h2>Radiology Studies &amp; Written Reports</h2>
+  <ul>${sc.scans.map((s) => `<li><strong>${esc(s.modality)} (${esc(s.bodyRegion)}):</strong> <em>Findings:</em> ${esc(s.reportFindings || "—")} <em>Impression:</em> ${esc(s.reportImpression || "—")}</li>`).join("")}</ul>
+  <h2>Synthesized Conditions for Clinician Review</h2>
+  <ul>${anl.conditions.map((c) => `<li><strong>${esc(c.name)}</strong> (${esc(c.level)}): ${esc(c.rationale)}</li>`).join("")}</ul>
+  <h2>Suggested Next Steps</h2>
+  <ul>${anl.steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>
+  </body></html>`);
+  win.document.close();
+}
+
+function downloadBlob(name, content, type) {
+  const blob = new Blob([content], { type });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+// ---------- Phone Camera Capture & Smart Intake ----------
+let camStream = null;
+let camFacing = "environment"; // rear camera by default on phones
+let camCapturedDataUrl = null;
+
+const CAM_GUIDES = {
+  vitals_monitor: "Align vital monitor digits (BP, SpO₂, HR, Temp) inside frame",
+  blood_report: "Flatten blood report & fill frame evenly for clear reading",
+  ecg: "Capture full ECG rhythm strip horizontally inside frame",
+  radiology_image: "Frame X-Ray / US / CT / MRI film or monitor evenly",
+  radiology_report: "Capture Findings & Impression text clearly inside frame",
+};
+
+function updateCameraUiForCategory() {
+  const cat = document.getElementById("camCategory").value;
+  const isRad = cat === "radiology_image" || cat === "radiology_report";
+  document.getElementById("camModalityWrap").hidden = !isRad;
+  document.getElementById("camRegionWrap").hidden = !isRad;
+  document.getElementById("camGuideText").textContent = CAM_GUIDES[cat] || "Align inside frame";
+}
+
+async function openCameraModal(defaultCategory = "vitals_monitor") {
+  document.getElementById("camCategory").value = defaultCategory;
+  camCapturedDataUrl = null;
+  updateCameraUiForCategory();
+  resetCameraUiState();
+  openModal("cameraModal");
+  await startCameraStream();
+}
+
+function resetCameraUiState() {
+  const video = document.getElementById("camVideo");
+  const preview = document.getElementById("camPreview");
+  const guide = document.getElementById("camGuide");
+  const fallback = document.getElementById("camFallback");
+  video.hidden = false;
+  preview.hidden = true;
+  guide.hidden = false;
+  fallback.hidden = true;
+  document.getElementById("camLiveBtns").hidden = false;
+  document.getElementById("camReviewBtns").hidden = true;
+}
+
+async function startCameraStream() {
+  stopCameraStream();
+  const video = document.getElementById("camVideo");
+  const fallback = document.getElementById("camFallback");
+  const msg = document.getElementById("camFallbackMsg");
+
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    video.hidden = true;
+    document.getElementById("camGuide").hidden = true;
+    document.getElementById("camLiveBtns").hidden = true;
+    msg.textContent = "Live camera requires HTTPS (or localhost) and a modern mobile browser. Tap 'Native Camera / Photo' below to snap or choose a picture.";
+    fallback.hidden = false;
+    return;
+  }
+
+  try {
+    camStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: camFacing }, width: { ideal: 1280 }, height: { ideal: 960 } },
+      audio: false,
+    });
+    video.srcObject = camStream;
+    await video.play();
+  } catch (err) {
+    video.hidden = true;
+    document.getElementById("camGuide").hidden = true;
+    document.getElementById("camLiveBtns").hidden = true;
+    msg.textContent = "Camera permission was blocked or no live camera was found. Tap 'Native Camera / Photo' below to take a picture with your phone's camera app.";
+    fallback.hidden = false;
+  }
+}
+
+function stopCameraStream() {
+  if (camStream) {
+    camStream.getTracks().forEach((t) => t.stop());
+    camStream = null;
+  }
+}
+
+async function flipCamera() {
+  camFacing = camFacing === "environment" ? "user" : "environment";
+  await startCameraStream();
+}
+
+function resizeDataUrl(dataUrl, maxSide = 960, quality = 0.82) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+      const w = Math.max(1, Math.round(img.width * scale));
+      const h = Math.max(1, Math.round(img.height * scale));
+      const c = document.createElement("canvas");
+      c.width = w;
+      c.height = h;
+      c.getContext("2d").drawImage(img, 0, 0, w, h);
+      resolve(c.toDataURL("image/jpeg", quality));
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
+function showCapturedPreview(dataUrl) {
+  camCapturedDataUrl = dataUrl;
+  stopCameraStream();
+  document.getElementById("camVideo").hidden = true;
+  document.getElementById("camGuide").hidden = true;
+  document.getElementById("camFallback").hidden = true;
+  const preview = document.getElementById("camPreview");
+  preview.src = dataUrl;
+  preview.hidden = false;
+  document.getElementById("camLiveBtns").hidden = true;
+  document.getElementById("camReviewBtns").hidden = false;
+}
+
+function captureFromLiveVideo() {
+  const video = document.getElementById("camVideo");
+  if (!video.videoWidth) {
+    toast("Camera is still starting — wait a moment or use Native Camera.", "err");
+    return;
+  }
+  const canvas = document.getElementById("camCanvas");
+  const scale = Math.min(1, 960 / Math.max(video.videoWidth, video.videoHeight));
+  canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+  canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+  canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
+  showCapturedPreview(canvas.toDataURL("image/jpeg", 0.84));
+}
+
+async function handleNativeCameraFile(e) {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = async () => {
+    const compressed = await resizeDataUrl(reader.result, 960, 0.82);
+    showCapturedPreview(compressed);
+  };
+  reader.readAsDataURL(file);
+  e.target.value = "";
+}
+
+async function resetCameraToLive() {
+  camCapturedDataUrl = null;
+  resetCameraUiState();
+  await startCameraStream();
+}
+
+function ensureCapturedList(sc) {
+  if (!sc.capturedPhotos) sc.capturedPhotos = [];
+  return sc.capturedPhotos;
+}
+
+function renderCapturedStrip(sc, category) {
+  const list = (sc.capturedPhotos || []).filter((p) => p.category === category);
+  if (!list.length) return "";
+  return `
+    <div style="margin-top:12px;">
+      <div class="muted small"><strong>Captured Photos (${list.length})</strong> — tap to zoom/inspect</div>
+      <div class="captured-strip">
+        ${list.map((p) => `
+          <div class="captured-chip" data-view-captured="${esc(p.id)}">
+            <img src="${esc(p.src)}" alt="${esc(p.label)}" />
+            <div>${esc(p.label)}</div>
+          </div>
+        `).join("")}
+      </div>
+    </div>
+  `;
+}
+
+function bindCapturedThumbs() {
+  document.querySelectorAll("[data-view-captured]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const p = (activeScenario().capturedPhotos || []).find((x) => x.id === el.dataset.viewCaptured);
+      if (!p) return;
+      activeViewerRoi = null;
+      document.getElementById("viewerTitle").textContent = p.label;
+      document.getElementById("viewerSubtitle").textContent = `Captured via camera · ${p.time}`;
+      document.getElementById("viewerImg").src = p.src;
+      document.getElementById("viewerNote").innerHTML = `<strong>Source:</strong> On-device phone camera capture<br/><strong>Status:</strong> ${esc(p.note || "Stored locally in browser")}`;
+      document.getElementById("vBright").value = 100;
+      document.getElementById("vContrast").value = 100;
+      document.getElementById("vZoom").value = 100;
+      document.getElementById("vInvert").checked = false;
+      document.getElementById("vAnnot").checked = false;
+      applyViewer();
+      openModal("viewerModal");
+    });
+  });
+}
+
+function commitCapturedPhoto(shouldAnalyze) {
+  if (!camCapturedDataUrl) return;
+  const sc = activeScenario();
+  const cat = document.getElementById("camCategory").value;
+  const modality = document.getElementById("camModality").value;
+  const region = document.getElementById("camRegion").value.trim() || "Captured Region";
+  const timeStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+  const photos = ensureCapturedList(sc);
+  let targetTab = "overview";
+
+  if (cat === "vitals_monitor") {
+    photos.unshift({
+      id: `cap-${Date.now()}`,
+      category: cat,
+      label: `Vital Monitor (${timeStr})`,
+      time: timeStr,
+      src: camCapturedDataUrl,
+      note: shouldAnalyze
+        ? "Simulated reading extracted into Kiosk Vitals (demo mode). Production uses MedGemma 2 E4B vision."
+        : "Attached to Kiosk Vitals.",
+    });
+    if (shouldAnalyze) {
+      // Gentle simulated monitor digit refresh so presenter sees live update
+      sc.vitals.bp_systolic = Math.max(95, (sc.vitals.bp_systolic || 138) + 2);
+      sc.vitals.spo2 = sc.vitals.spo2 || 96;
+      toast("Monitor photo saved & simulated vitals extracted!", "ok");
+    } else {
+      toast("Vital monitor photo attached.", "ok");
+    }
+    targetTab = "overview";
+  } else if (cat === "blood_report") {
+    photos.unshift({
+      id: `cap-${Date.now()}`,
+      category: cat,
+      label: `Blood Report (${timeStr})`,
+      time: timeStr,
+      src: camCapturedDataUrl,
+      note: shouldAnalyze
+        ? "Simulated OCR merged sample markers (demo mode). Production uses MedGemma 2 E4B vision."
+        : "Attached to Blood Report.",
+    });
+    if (shouldAnalyze) {
+      const sampleParsed = parseLabText("CRP: 26.2 mg/L\nFasting Glucose: 136 mg/dL");
+      const map = new Map(sc.labs.map((l) => [classifyLab(l).name.toLowerCase(), l]));
+      sampleParsed.forEach((l) => map.set(l.name.toLowerCase(), { name: l.name, value: l.value }));
+      sc.labs = [...map.values()];
+      toast("Blood report photo saved & simulated markers updated!", "ok");
+    } else {
+      toast("Blood report photo attached.", "ok");
+    }
+    targetTab = "labs";
+  } else if (cat === "ecg") {
+    sc.ecg.src = camCapturedDataUrl;
+    sc.ecg.interpretation = (sc.ecg.interpretation || "") +
+      ` [Updated with phone-captured ECG strip at ${timeStr} — ready for MedGemma review.]`;
+    toast("ECG trace captured & attached!", "ok");
+    targetTab = "ecg";
+  } else if (cat === "radiology_image") {
+    sc.scans.push({
+      id: `sc-cam-${Date.now()}`,
+      modality,
+      bodyRegion: region,
+      reportStatus: "warning",
+      reportFindings: `Phone-captured ${modality} image (${timeStr}). Awaiting formal radiology report or MedGemma 2 E4B visual analysis.`,
+      reportImpression: "Captured directly from film/viewer for integrated AyuYukti review.",
+      src: camCapturedDataUrl,
+      roi: null,
+    });
+    toast(`${modality} scan captured & added!`, "ok");
+    targetTab = "imaging";
+  } else if (cat === "radiology_report") {
+    sc.scans.push({
+      id: `sc-rep-${Date.now()}`,
+      modality,
+      bodyRegion: `${region} (Report Photo)`,
+      reportStatus: "warning",
+      reportFindings: `Written ${modality} report photographed at ${timeStr}. Production MedGemma 2 E4B extracts Findings & Impression automatically from this image.`,
+      reportImpression: "Attached for cross-modal correlation with vitals, ECG, and blood panel.",
+      src: camCapturedDataUrl,
+      roi: null,
+    });
+    toast("Radiology report photo captured & added!", "ok");
+    targetTab = "imaging";
+  }
+
+  saveState();
+  closeModal("cameraModal");
+  if (shouldAnalyze) {
+    switchTab("analysis");
+    runSimulatedAnalysis();
+  } else {
+    switchTab(targetTab);
+  }
+}
+
+// ---------- Boot ----------
+setupPWA();
+bindGlobal();
+renderAll();

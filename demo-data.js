@@ -1,0 +1,280 @@
+/* AyuYukti (आयुयुक्ति) — Synthetic Customer Demo Scenarios & Reference Ranges */
+
+window.AYUYUKTI_DISCLAIMER =
+  "AyuYukti Interactive Demo Only: Simulated MedGemma workflow using synthetic kiosk vitals, blood reports, ECG traces, and radiology images/reports. Outputs are NOT medical advice or a clinical diagnosis.";
+
+window.LAB_REFS = {
+  "Hemoglobin": { category: "CBC", unit: "g/dL", low: 12.0, high: 17.5, critLow: 7.0, critHigh: 20.0, aliases: ["hb", "hgb", "hemoglobin", "haemoglobin"] },
+  "WBC": { category: "CBC", unit: "10^3/uL", low: 4.0, high: 11.0, critLow: 2.0, critHigh: 30.0, aliases: ["wbc", "tlc", "white blood cells"] },
+  "Platelets": { category: "CBC", unit: "10^3/uL", low: 150, high: 450, critLow: 50, critHigh: 1000, aliases: ["plt", "platelets", "platelet count"] },
+  "Ferritin": { category: "Iron", unit: "ng/mL", low: 15, high: 150, critLow: 5, critHigh: 1000, aliases: ["ferritin", "serum ferritin"] },
+  "Fasting Glucose": { category: "Metabolic", unit: "mg/dL", low: 70, high: 99, critLow: 50, critHigh: 400, aliases: ["fasting glucose", "fbs", "glucose", "blood sugar"] },
+  "HbA1c": { category: "Metabolic", unit: "%", low: 4.0, high: 5.6, critLow: 3.0, critHigh: 12.0, aliases: ["hba1c", "a1c"] },
+  "CRP": { category: "Inflammation", unit: "mg/L", low: 0.0, high: 5.0, critLow: null, critHigh: 100, aliases: ["crp", "c-reactive protein", "hs-crp"] },
+  "Total Cholesterol": { category: "Lipids", unit: "mg/dL", low: 0, high: 199, critLow: null, critHigh: 350, aliases: ["total cholesterol", "cholesterol"] },
+  "LDL": { category: "Lipids", unit: "mg/dL", low: 0, high: 99, critLow: null, critHigh: 220, aliases: ["ldl", "ldl-c", "ldl cholesterol"] },
+  "HDL": { category: "Lipids", unit: "mg/dL", low: 40, high: 100, critLow: 20, critHigh: null, aliases: ["hdl", "hdl-c", "hdl cholesterol"] },
+  "Triglycerides": { category: "Lipids", unit: "mg/dL", low: 0, high: 149, critLow: null, critHigh: 500, aliases: ["triglycerides", "tg"] },
+  "Creatinine": { category: "Kidney", unit: "mg/dL", low: 0.6, high: 1.3, critLow: 0.2, critHigh: 4.0, aliases: ["creatinine", "serum creatinine"] },
+  "eGFR": { category: "Kidney", unit: "mL/min", low: 60, high: 140, critLow: 15, critHigh: null, aliases: ["egfr", "gfr"] },
+  "ALT (SGPT)": { category: "Liver", unit: "U/L", low: 7, high: 56, critLow: null, critHigh: 300, aliases: ["alt", "sgpt"] },
+  "AST (SGOT)": { category: "Liver", unit: "U/L", low: 10, high: 40, critLow: null, critHigh: 300, aliases: ["ast", "sgot"] },
+  "TSH": { category: "Thyroid", unit: "mIU/L", low: 0.4, high: 4.0, critLow: 0.05, critHigh: 20.0, aliases: ["tsh"] },
+  "Free T4": { category: "Thyroid", unit: "ng/dL", low: 0.8, high: 1.8, critLow: 0.3, critHigh: 4.0, aliases: ["free t4", "ft4"] },
+  "Vitamin D": { category: "Vitamins", unit: "ng/mL", low: 30, high: 100, critLow: 10, critHigh: 150, aliases: ["vitamin d", "vit d", "25-oh vitamin d"] },
+  "Vitamin B12": { category: "Vitamins", unit: "pg/mL", low: 200, high: 900, critLow: 100, critHigh: null, aliases: ["vitamin b12", "b12"] },
+  "Troponin I": { category: "Cardiac", unit: "ng/mL", low: 0, high: 0.04, critLow: null, critHigh: 0.4, aliases: ["troponin", "troponin i"] },
+  "Potassium": { category: "Electrolytes", unit: "mEq/L", low: 3.5, high: 5.1, critLow: 2.5, critHigh: 6.2, aliases: ["potassium"] },
+};
+
+window.SAMPLE_LAB_PASTE = `Hemoglobin: 11.4 g/dL
+WBC: 12.8 10^3/uL
+Fasting Glucose: 138 mg/dL
+HbA1c: 6.8 %
+CRP: 28.4 mg/L
+LDL: 164 mg/dL
+ALT (SGPT): 74 U/L
+Vitamin D: 18 ng/mL`;
+
+window.TOUR_STEPS = [
+  {
+    title: "1. Kiosk Vitals Intake",
+    body: "Start on <strong>Kiosk Vitals</strong>. Live readings pulled from a health kiosk — BP, MAP, HR, SpO₂, Temp, RR, BMI — are immediately triaged with status flags.",
+    tab: "overview",
+  },
+  {
+    title: "2. Blood Report Extraction",
+    body: "Open <strong>Blood Report</strong> to show how lab results pasted from PDF/text or imported digitally are auto-flagged against reference ranges.",
+    tab: "labs",
+  },
+  {
+    title: "3. ECG Trace &amp; Intervals",
+    body: "Open <strong>ECG</strong> to view the 12-lead-style strip (tap to zoom/invert), inspect PR/QRS/QTc intervals, ST segment status, and the automated ECG interpretation.",
+    tab: "ecg",
+  },
+  {
+    title: "4. Radiology Images + Written Reports",
+    body: "In <strong>Radiology &amp; Reports</strong>, every X-Ray, Ultrasound, CT, and MRI pairs the scan image with its written <em>Findings</em> and <em>Impression</em> report.",
+    tab: "imaging",
+  },
+  {
+    title: "5. AyuYukti Cross-Modal AI",
+    body: "Run <strong>AyuYukti AI</strong> to watch simulated MedGemma synthesis weave together vitals, blood markers, ECG, radiology images, written reports, and history.",
+    tab: "analysis",
+  },
+  {
+    title: "6. Longitudinal Trends &amp; Export",
+    body: "Review <strong>History Trends</strong> across visits, then click <strong>Export Report</strong> for a printable PDF/HTML, Markdown, or JSON summary.",
+    tab: "timeline",
+  },
+];
+
+window.DEFAULT_SCENARIOS = [
+  {
+    id: "aarav-cardio",
+    shortLabel: "Cardiometabolic + Chest",
+    badge: "ELEVATED",
+    badgeClass: "b-high",
+    tags: ["ECG", "X-ray", "CT", "US"],
+    patient: {
+      full_name: "Aarav Sharma",
+      age: 54,
+      sex: "Male",
+      mrn: "AYU-2026-0042",
+      allergies: "Penicillin (rash)",
+      medical_history: "Mild hypertension (5 yrs), sedentary lifestyle, family history of Type 2 diabetes.",
+    },
+    encounterDate: "2026-12-20",
+    chiefComplaint: "Mild exertional shortness of breath & dry cough for 4 days",
+    clinicalNotes: "Kiosk screening flagged elevated BP & mild hypoxia (SpO₂ 94%). Follow-up blood panel, 12-lead ECG, chest X-ray/CT, and prior abdominal ultrasound compiled for AyuYukti synthesis.",
+    vitals: {
+      bp_systolic: 148, bp_diastolic: 94, heart_rate: 96, spo2: 94,
+      temperature_c: 37.9, respiratory_rate: 21, weight_kg: 89.0, height_cm: 173,
+    },
+    ecg: {
+      src: "./assets/demo-ecg-sinus.png",
+      rhythm: "Sinus Rhythm (Borderline Tachycardia)",
+      hr: 96,
+      prMs: 162,
+      qrsMs: 92,
+      qtcMs: 428,
+      stSegment: "Isoelectric (no acute ST elevation)",
+      axis: "Normal (+45°)",
+      status: "warning",
+      interpretation: "Regular sinus rhythm at 96 bpm with normal PR, QRS, and QTc intervals. Mild sinus tachycardia likely reactive to low-grade fever and reduced oxygenation; no acute ischemic ST-T changes.",
+    },
+    labs: [
+      { name: "Hemoglobin", value: 12.1 },
+      { name: "WBC", value: 12.6 },
+      { name: "Platelets", value: 295 },
+      { name: "Fasting Glucose", value: 134 },
+      { name: "HbA1c", value: 6.7 },
+      { name: "CRP", value: 24.5 },
+      { name: "Total Cholesterol", value: 244 },
+      { name: "LDL", value: 162 },
+      { name: "HDL", value: 36 },
+      { name: "Triglycerides", value: 248 },
+      { name: "Creatinine", value: 1.15 },
+      { name: "ALT (SGPT)", value: 71 },
+      { name: "AST (SGOT)", value: 49 },
+      { name: "Vitamin D", value: 19.0 },
+    ],
+    scans: [
+      {
+        id: "sc-cxr-1", modality: "X-ray", bodyRegion: "Chest (PA)",
+        src: "./assets/demo-chest-xray.png",
+        reportStatus: "warning",
+        reportFindings: "Mild patchy ill-defined opacity in the right lower zone. Heart size normal. Costophrenic angles sharp; no pneumothorax or pleural effusion.",
+        reportImpression: "Subtle right lower-zone opacity suspicious for early lower respiratory tract infection / developing pneumonia. Correlate with CRP/WBC and clinical exam.",
+        roi: { left: "26%", top: "56%", width: "20%", height: "16%" },
+      },
+      {
+        id: "sc-ct-1", modality: "CT", bodyRegion: "Chest Axial (Lung Window)",
+        src: "./assets/demo-chest-ct.png",
+        reportStatus: "warning",
+        reportFindings: "6 mm solitary well-circumscribed peripheral nodule in left mid-zone without calcification or cavitation. Mediastinal lymph nodes normal in size.",
+        reportImpression: "Indeterminate 6 mm pulmonary nodule; recommend interval low-dose CT follow-up per Fleischner guidelines.",
+        roi: { left: "26%", top: "41%", width: "12%", height: "12%" },
+      },
+      {
+        id: "sc-us-1", modality: "Ultrasound", bodyRegion: "Abdomen (Liver)",
+        src: "./assets/demo-liver-us.png",
+        reportStatus: "warning",
+        reportFindings: "Mild hepatomegaly (15.8 cm) with diffusely increased hepatic echogenicity compared to renal cortex. Gallbladder wall normal; no calculi or biliary dilatation.",
+        reportImpression: "Grade 1–2 hepatic steatosis (fatty liver). Correlate with liver function tests and lipid/glycemic profile.",
+        roi: { left: "34%", top: "33%", width: "30%", height: "24%" },
+      },
+    ],
+    history: [
+      { date: "2026-06-18", complaint: "Annual kiosk checkup", bp_sys: 134, bp_dia: 86, hr: 78, spo2: 98, bmi: 28.9, HbA1c: 5.9, LDL: 138, "Fasting Glucose": 106, Hemoglobin: 14.1, "ALT (SGPT)": 42, CRP: 2.1 },
+      { date: "2026-09-22", complaint: "Fatigue & RUQ fullness", bp_sys: 142, bp_dia: 90, hr: 84, spo2: 97, bmi: 29.5, HbA1c: 6.3, LDL: 152, "Fasting Glucose": 119, Hemoglobin: 13.4, "ALT (SGPT)": 64, CRP: 4.8 },
+      { date: "2026-12-20", complaint: "Cough & exertional dyspnea", bp_sys: 148, bp_dia: 94, hr: 96, spo2: 94, bmi: 29.7, HbA1c: 6.7, LDL: 162, "Fasting Glucose": 134, Hemoglobin: 12.1, "ALT (SGPT)": 71, CRP: 24.5 },
+    ],
+  },
+  {
+    id: "meera-endocrine",
+    shortLabel: "Thyroid + Anemia",
+    badge: "MODERATE",
+    badgeClass: "b-moderate",
+    tags: ["ECG", "Ultrasound", "Thyroid"],
+    patient: {
+      full_name: "Meera Krishnan",
+      age: 38,
+      sex: "Female",
+      mrn: "AYU-2026-0118",
+      allergies: "None documented",
+      medical_history: "Progressive fatigue, hair thinning, and cold intolerance over 4 months.",
+    },
+    encounterDate: "2026-12-19",
+    chiefComplaint: "Persistent fatigue, dizziness on standing, cold sensitivity",
+    clinicalNotes: "Kiosk vitals stable with mild compensatory HR elevation. Blood panel, ECG, and neck ultrasound report combined for review.",
+    vitals: {
+      bp_systolic: 108, bp_diastolic: 68, heart_rate: 84, spo2: 99,
+      temperature_c: 36.4, respiratory_rate: 14, weight_kg: 66.0, height_cm: 161,
+    },
+    ecg: {
+      src: "./assets/demo-ecg-normal.png",
+      rhythm: "Normal Sinus Rhythm",
+      hr: 84,
+      prMs: 156,
+      qrsMs: 86,
+      qtcMs: 416,
+      stSegment: "Isoelectric",
+      axis: "Normal (+58°)",
+      status: "normal",
+      interpretation: "Normal sinus rhythm at 84 bpm with normal intervals and no conduction block or ischemic changes.",
+    },
+    labs: [
+      { name: "Hemoglobin", value: 9.8 },
+      { name: "Ferritin", value: 9.0 },
+      { name: "WBC", value: 6.1 },
+      { name: "TSH", value: 8.6 },
+      { name: "Free T4", value: 0.68 },
+      { name: "Vitamin D", value: 14.5 },
+      { name: "Vitamin B12", value: 185 },
+      { name: "Fasting Glucose", value: 88 },
+      { name: "Creatinine", value: 0.72 },
+    ],
+    scans: [
+      {
+        id: "sc-us-thy", modality: "Ultrasound", bodyRegion: "Neck (Thyroid)",
+        src: "./assets/demo-thyroid-us.png",
+        reportStatus: "warning",
+        reportFindings: "Mildly enlarged thyroid gland with diffusely heterogeneous echotexture and slightly increased vascularity. No discrete suspicious nodule or cervical lymphadenopathy.",
+        reportImpression: "Appearance suggestive of chronic autoimmune thyroiditis (e.g., Hashimoto's). Correlate with anti-TPO antibodies and TFTs.",
+        roi: { left: "32%", top: "30%", width: "36%", height: "28%" },
+      },
+    ],
+    history: [
+      { date: "2026-08-10", complaint: "Routine wellness visit", bp_sys: 112, bp_dia: 72, hr: 76, spo2: 99, bmi: 24.5, Hemoglobin: 11.6, TSH: 4.9, Ferritin: 19 },
+      { date: "2026-12-19", complaint: "Fatigue & dizziness", bp_sys: 108, bp_dia: 68, hr: 84, spo2: 99, bmi: 25.5, Hemoglobin: 9.8, TSH: 8.6, Ferritin: 9 },
+    ],
+  },
+  {
+    id: "rohan-acute",
+    shortLabel: "Acute Neuro + Cardiac",
+    badge: "URGENT",
+    badgeClass: "b-critical",
+    tags: ["ECG", "MRI", "X-ray", "Red Flag"],
+    patient: {
+      full_name: "Rohan Verma",
+      age: 67,
+      sex: "Male",
+      mrn: "AYU-2026-0209",
+      allergies: "Aspirin (GI bleed history)",
+      medical_history: "Longstanding hypertension, CKD stage 2–3, former smoker.",
+    },
+    encounterDate: "2026-12-20",
+    chiefComplaint: "Severe morning headache & brief visual blurring",
+    clinicalNotes: "Kiosk detected critical BP 186/112 and tachycardia. Urgent 12-lead ECG, Brain MRI FLAIR, Chest X-ray, and cardiac/renal lab reports aggregated.",
+    vitals: {
+      bp_systolic: 186, bp_diastolic: 112, heart_rate: 104, spo2: 95,
+      temperature_c: 36.8, respiratory_rate: 20, weight_kg: 78.0, height_cm: 170,
+    },
+    ecg: {
+      src: "./assets/demo-ecg-ischemia.png",
+      rhythm: "Sinus Tachycardia with ST-T Changes",
+      hr: 104,
+      prMs: 172,
+      qrsMs: 104,
+      qtcMs: 468,
+      stSegment: "1.5 mm horizontal ST depression + T-wave inversion (V2–V5)",
+      axis: "Left axis deviation (-22°)",
+      status: "critical",
+      interpretation: "Sinus tachycardia at 104 bpm with borderline QTc prolongation (468 ms) and anterolateral ST depression / T-wave inversion. Urgent cardiology evaluation recommended to exclude demand ischemia or ACS.",
+    },
+    labs: [
+      { name: "Creatinine", value: 1.95 },
+      { name: "eGFR", value: 38 },
+      { name: "Potassium", value: 5.4 },
+      { name: "Troponin I", value: 0.06 },
+      { name: "Fasting Glucose", value: 146 },
+      { name: "HbA1c", value: 6.9 },
+      { name: "LDL", value: 141 },
+      { name: "Hemoglobin", value: 13.0 },
+    ],
+    scans: [
+      {
+        id: "sc-mri-1", modality: "MRI", bodyRegion: "Brain Axial (FLAIR)",
+        src: "./assets/demo-brain-mri.png",
+        reportStatus: "high",
+        reportFindings: "Punctate focal periventricular white-matter hyperintensity on FLAIR sequence without acute midline shift, mass effect, or hemorrhage.",
+        reportImpression: "Small vessel ischemic change / hypertensive microangiopathy; correlate with acute visual symptoms and diffusion-weighted imaging if indicated.",
+        roi: { left: "54%", top: "34%", width: "16%", height: "14%" },
+      },
+      {
+        id: "sc-cxr-2", modality: "X-ray", bodyRegion: "Chest (PA)",
+        src: "./assets/demo-chest-xray-clear.png",
+        reportStatus: "normal",
+        reportFindings: "Lung fields clear bilaterally. Borderline prominent left ventricular contour. No pulmonary edema or pleural effusion.",
+        reportImpression: "No acute cardiopulmonary infiltrate; borderline LV contour consistent with longstanding hypertension.",
+        roi: { left: "44%", top: "49%", width: "22%", height: "20%" },
+      },
+    ],
+    history: [
+      { date: "2026-07-04", complaint: "Hypertension refill", bp_sys: 152, bp_dia: 92, hr: 76, spo2: 97, bmi: 26.8, Creatinine: 1.32, eGFR: 58, LDL: 128 },
+      { date: "2026-10-12", complaint: "Follow-up CKD", bp_sys: 164, bp_dia: 98, hr: 86, spo2: 96, bmi: 27.0, Creatinine: 1.61, eGFR: 46, LDL: 136 },
+      { date: "2026-12-20", complaint: "Severe headache & blurred vision", bp_sys: 186, bp_dia: 112, hr: 104, spo2: 95, bmi: 27.0, Creatinine: 1.95, eGFR: 38, LDL: 141 },
+    ],
+  },
+];
