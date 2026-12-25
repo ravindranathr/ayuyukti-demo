@@ -10,7 +10,7 @@
 (function () {
   "use strict";
 
-  const DEFAULT_SDK_URL = "https://cdn.jsdelivr.net/npm/@litert-lm/core/+esm";
+  const DEFAULT_SDK_URL = "https://cdn.jsdelivr.net/npm/@litert-lm/core@0.21.0/+esm";
   const DEFAULT_HF_REPO = "hf://litert-community/medgemma-2-e4b-it-litert-lm";
   const HF_TERMS_URL = "https://huggingface.co/litert-community/medgemma-2-e4b-it-litert-lm";
   const SESSION_TOKEN_KEY = "ayuyukti_hf_token_session";
@@ -94,6 +94,14 @@
     } catch { /* ignore */ }
   }
 
+  function redactSecrets(text) {
+    return String(text ?? "").replace(/hf_[A-Za-z0-9_]{8,}/g, "hf_[REDACTED]");
+  }
+
+  function isValidModelUri(uri) {
+    return /^(?:hf:\/\/|https?:\/\/)/i.test(String(uri || "").trim());
+  }
+
   function updatePreferences(prefs = {}) {
     if (prefs.maxNumTokens === 4096 || prefs.maxNumTokens === 8192) {
       internal.maxNumTokens = prefs.maxNumTokens;
@@ -107,7 +115,7 @@
     if (typeof prefs.sdkUrl === "string" && prefs.sdkUrl.trim()) {
       internal.sdkUrl = prefs.sdkUrl.trim();
     }
-    if (typeof prefs.hfRepo === "string" && prefs.hfRepo.trim()) {
+    if (typeof prefs.hfRepo === "string" && isValidModelUri(prefs.hfRepo)) {
       internal.hfRepo = prefs.hfRepo.trim();
     }
     emit();
@@ -221,10 +229,22 @@
       throw new Error("Please select a .litertlm model file first.");
     }
     if (sourceType === "hf") {
+      const candidateRepo = String(hfRepo || internal.hfRepo || DEFAULT_HF_REPO).trim();
+      if (/^hf_[A-Za-z0-9_]+$/i.test(candidateRepo)) {
+        throw new Error(
+          `It looks like you pasted a Hugging Face access token into the Repository field. Put ${DEFAULT_HF_REPO} in "Hugging Face Repository" and paste your hf_... token into "Your Hugging Face Access Token".`
+        );
+      }
+      if (!isValidModelUri(candidateRepo)) {
+        throw new Error(
+          `Invalid Hugging Face repository URI. Use ${DEFAULT_HF_REPO} (must start with hf:// or https://).`
+        );
+      }
       const token = String(accessToken || "").trim();
       if (!token) {
         throw new Error("Please enter your Hugging Face access token (with HAI-DEF terms accepted) or choose a local .litertlm file.");
       }
+      internal.hfRepo = candidateRepo;
       saveSessionToken(token, rememberToken);
     }
 
@@ -249,7 +269,6 @@
       }
 
       const gpuBackend = sdk.Backend?.GPU ?? "gpu";
-      const cpuBackend = sdk.Backend?.CPU ?? "cpu";
 
       const modelConfig = sourceType === "local"
         ? file
@@ -268,14 +287,33 @@
           : `Downloading & initializing ${internal.hfRepo || DEFAULT_HF_REPO} (~4.69 GB, first load may take several minutes)…`
       );
 
-      const engine = await sdk.Engine.create({
+      let lastPctLogged = -10;
+      const engineConfig = {
         model: modelConfig,
-        visionBackend: gpuBackend,
-        audioBackend: cpuBackend,
-        mainExecutorSettings: {
-          maxNumTokens: internal.maxNumTokens,
+        backend: gpuBackend,
+        maxNumTokens: internal.maxNumTokens,
+        onModelLoadProgress: ({ loadedBytes, totalBytes }) => {
+          if (!Number.isFinite(loadedBytes)) return;
+          if (Number.isFinite(totalBytes) && totalBytes > 0) {
+            const pct = Math.floor((loadedBytes / totalBytes) * 100);
+            if (pct >= lastPctLogged + 5 || pct === 100) {
+              lastPctLogged = pct;
+              progress(`Downloading model: ${pct}% (${formatBytes(loadedBytes)} / ${formatBytes(totalBytes)})`);
+            }
+          } else {
+            progress(`Downloading model: ${formatBytes(loadedBytes)}…`);
+          }
         },
-      });
+      };
+
+      // Only attach the vision encoder when Vision is enabled (avoids unnecessary
+      // WASM memory usage and keeps audio disabled since AyuYukti does not send audio).
+      if (internal.includeImages) {
+        engineConfig.visionBackend = gpuBackend;
+        engineConfig.maxVisionTokensPerImage = 280;
+      }
+
+      const engine = await sdk.Engine.create(engineConfig);
 
       internal.engine = engine;
       internal.sourceType = sourceType;
@@ -291,12 +329,15 @@
   }
 
   function formatLoadError(err, sourceType) {
-    const raw = err?.message || String(err);
+    const raw = redactSecrets(err?.message || String(err));
     if (sourceType === "hf" && /401|403|unauthorized|forbidden|gated/i.test(raw)) {
       return `Hugging Face access denied (${raw}). Confirm you accepted the HAI-DEF terms at ${HF_TERMS_URL} and that your token has Read access.`;
     }
+    if (/tflite_weights|external weight loader/i.test(raw)) {
+      return `This .litertlm bundle uses external TFLiteWeights sections that the current LiteRT-LM WebAssembly runtime could not map (${raw}). Try unchecking Vision, switching to @litert-lm/core@0.21.0+ (or latest nightly) under Advanced Settings, or running MedGemma via a native server (litert-lm serve / vLLM / Ollama).`;
+    }
     if (/out of memory|oom|allocation|buffer/i.test(raw)) {
-      return `Not enough GPU/system memory (${raw}). Try setting Context Window to 4096 tokens, closing other tabs, or using a device with 8 GB+ VRAM / 12 GB+ RAM.`;
+      return `Not enough GPU/system memory (${raw}). Try setting Context Window to 4096 tokens, unchecking Vision, closing other tabs, or using a device with 8 GB+ VRAM / 12 GB+ RAM.`;
     }
     if (/failed to fetch|networkerror|import/i.test(raw)) {
       return `Network/module load failed (${raw}). If offline, use a local .litertlm file and ensure @litert-lm/core is cached or reachable.`;

@@ -275,7 +275,8 @@ function setModelSourceTab(src) {
 
 function appendModelLog(msg) {
   const ts = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-  modelLoadLog.push(`[${ts}] ${msg}`);
+  const safeMsg = String(msg ?? "").replace(/hf_[A-Za-z0-9_]{8,}/g, "hf_[REDACTED]");
+  modelLoadLog.push(`[${ts}] ${safeMsg}`);
   if (modelLoadLog.length > 30) modelLoadLog.shift();
   const el = document.getElementById("modelLog");
   if (el) {
