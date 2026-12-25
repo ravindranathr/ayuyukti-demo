@@ -94,6 +94,14 @@
     } catch { /* ignore */ }
   }
 
+  function redactSecrets(text) {
+    return String(text ?? "").replace(/hf_[A-Za-z0-9_]{8,}/g, "hf_[REDACTED]");
+  }
+
+  function isValidModelUri(uri) {
+    return /^(?:hf:\/\/|https?:\/\/)/i.test(String(uri || "").trim());
+  }
+
   function updatePreferences(prefs = {}) {
     if (prefs.maxNumTokens === 4096 || prefs.maxNumTokens === 8192) {
       internal.maxNumTokens = prefs.maxNumTokens;
@@ -107,7 +115,7 @@
     if (typeof prefs.sdkUrl === "string" && prefs.sdkUrl.trim()) {
       internal.sdkUrl = prefs.sdkUrl.trim();
     }
-    if (typeof prefs.hfRepo === "string" && prefs.hfRepo.trim()) {
+    if (typeof prefs.hfRepo === "string" && isValidModelUri(prefs.hfRepo)) {
       internal.hfRepo = prefs.hfRepo.trim();
     }
     emit();
@@ -221,10 +229,22 @@
       throw new Error("Please select a .litertlm model file first.");
     }
     if (sourceType === "hf") {
+      const candidateRepo = String(hfRepo || internal.hfRepo || DEFAULT_HF_REPO).trim();
+      if (/^hf_[A-Za-z0-9_]+$/i.test(candidateRepo)) {
+        throw new Error(
+          `It looks like you pasted a Hugging Face access token into the Repository field. Put ${DEFAULT_HF_REPO} in "Hugging Face Repository" and paste your hf_... token into "Your Hugging Face Access Token".`
+        );
+      }
+      if (!isValidModelUri(candidateRepo)) {
+        throw new Error(
+          `Invalid Hugging Face repository URI. Use ${DEFAULT_HF_REPO} (must start with hf:// or https://).`
+        );
+      }
       const token = String(accessToken || "").trim();
       if (!token) {
         throw new Error("Please enter your Hugging Face access token (with HAI-DEF terms accepted) or choose a local .litertlm file.");
       }
+      internal.hfRepo = candidateRepo;
       saveSessionToken(token, rememberToken);
     }
 
@@ -268,12 +288,25 @@
           : `Downloading & initializing ${internal.hfRepo || DEFAULT_HF_REPO} (~4.69 GB, first load may take several minutes)…`
       );
 
+      let lastPctLogged = -10;
       const engine = await sdk.Engine.create({
         model: modelConfig,
         visionBackend: gpuBackend,
         audioBackend: cpuBackend,
         mainExecutorSettings: {
           maxNumTokens: internal.maxNumTokens,
+        },
+        onModelLoadProgress: ({ loadedBytes, totalBytes }) => {
+          if (!Number.isFinite(loadedBytes)) return;
+          if (Number.isFinite(totalBytes) && totalBytes > 0) {
+            const pct = Math.floor((loadedBytes / totalBytes) * 100);
+            if (pct >= lastPctLogged + 5 || pct === 100) {
+              lastPctLogged = pct;
+              progress(`Downloading model: ${pct}% (${formatBytes(loadedBytes)} / ${formatBytes(totalBytes)})`);
+            }
+          } else {
+            progress(`Downloading model: ${formatBytes(loadedBytes)}…`);
+          }
         },
       });
 
@@ -291,7 +324,7 @@
   }
 
   function formatLoadError(err, sourceType) {
-    const raw = err?.message || String(err);
+    const raw = redactSecrets(err?.message || String(err));
     if (sourceType === "hf" && /401|403|unauthorized|forbidden|gated/i.test(raw)) {
       return `Hugging Face access denied (${raw}). Confirm you accepted the HAI-DEF terms at ${HF_TERMS_URL} and that your token has Read access.`;
     }
