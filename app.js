@@ -28,6 +28,25 @@ function loadState() {
 let state = loadState();
 let isStreaming = false;
 let streamLog = [];
+let liveStreamText = "";
+let liveThoughtText = "";
+let modelSourceMode = "local";
+let chatAttachImages = false;
+let modelLoadLog = [];
+
+function mgSnapshot() {
+  return window.MedGemmaEngine?.getSnapshot?.() || {
+    status: "idle",
+    isReady: false,
+    isGenerating: false,
+    statusMessage: "Simulated mode active",
+    error: null,
+    maxNumTokens: 8192,
+    enableThinking: false,
+    includeImages: false,
+    webgpu: { checked: false, supported: false, adapterName: "", reason: "" },
+  };
+}
 
 function saveState() {
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch { /* ignore quota */ }
@@ -185,6 +204,22 @@ function bindGlobal() {
     runSimulatedAnalysis();
   });
   document.getElementById("chatFab").addEventListener("click", () => switchTab("chat"));
+  document.getElementById("openModelBtn").addEventListener("click", () => openModelModal());
+  document.getElementById("topbarModelBtn").addEventListener("click", () => openModelModal());
+  document.querySelectorAll("[data-model-src]").forEach((btn) => {
+    btn.addEventListener("click", () => setModelSourceTab(btn.dataset.modelSrc));
+  });
+  document.getElementById("modelContextWindow").addEventListener("change", (e) => {
+    window.MedGemmaEngine?.updatePreferences({ maxNumTokens: Number(e.target.value) });
+  });
+  document.getElementById("modelIncludeImages").addEventListener("change", (e) => {
+    window.MedGemmaEngine?.updatePreferences({ includeImages: e.target.checked });
+  });
+  document.getElementById("modelEnableThinking").addEventListener("change", (e) => {
+    window.MedGemmaEngine?.updatePreferences({ enableThinking: e.target.checked });
+  });
+  document.getElementById("loadModelBtn").addEventListener("click", handleLoadModelClick);
+  document.getElementById("unloadModelBtn").addEventListener("click", handleUnloadModelClick);
   document.getElementById("openCameraBtn").addEventListener("click", () => openCameraModal());
   document.getElementById("camCategory").addEventListener("change", updateCameraUiForCategory);
   document.getElementById("camShutterBtn").addEventListener("click", captureFromLiveVideo);
@@ -227,6 +262,221 @@ function bindGlobal() {
     document.getElementById("vAnnot").checked = true;
     applyViewer();
   });
+}
+
+function setModelSourceTab(src) {
+  modelSourceMode = src === "hf" ? "hf" : "local";
+  document.querySelectorAll("[data-model-src]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.modelSrc === modelSourceMode);
+  });
+  document.getElementById("modelPaneLocal").hidden = modelSourceMode !== "local";
+  document.getElementById("modelPaneHf").hidden = modelSourceMode !== "hf";
+}
+
+function appendModelLog(msg) {
+  const ts = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  modelLoadLog.push(`[${ts}] ${msg}`);
+  if (modelLoadLog.length > 30) modelLoadLog.shift();
+  const el = document.getElementById("modelLog");
+  if (el) {
+    el.hidden = false;
+    el.textContent = modelLoadLog.join("\n");
+    el.scrollTop = el.scrollHeight;
+  }
+}
+
+async function openModelModal() {
+  const tokenInput = document.getElementById("modelHfToken");
+  const rememberEl = document.getElementById("modelRememberToken");
+  const savedSessionToken = window.MedGemmaEngine?.getSessionToken?.() || "";
+  if (savedSessionToken && !tokenInput.value) {
+    tokenInput.value = savedSessionToken;
+    rememberEl.checked = true;
+  }
+  const snap = mgSnapshot();
+  document.getElementById("modelContextWindow").value = String(snap.maxNumTokens || 8192);
+  document.getElementById("modelIncludeImages").checked = Boolean(snap.includeImages);
+  document.getElementById("modelEnableThinking").checked = Boolean(snap.enableThinking);
+  document.getElementById("modelSdkUrl").value = snap.sdkUrl || window.MedGemmaEngine?.DEFAULT_SDK_URL || "";
+  document.getElementById("modelHfRepo").value = snap.hfRepo || window.MedGemmaEngine?.DEFAULT_HF_REPO || "";
+  renderMedGemmaStatus(snap);
+  openModal("modelModal");
+  if (window.MedGemmaEngine && !snap.webgpu.checked) {
+    await window.MedGemmaEngine.checkWebGPU();
+  }
+}
+
+async function handleLoadModelClick() {
+  if (!window.MedGemmaEngine) return toast("MedGemma engine module failed to load.", "err");
+  const btn = document.getElementById("loadModelBtn");
+  const fileInput = document.getElementById("modelLocalFile");
+  const file = fileInput?.files?.[0] || null;
+  const accessToken = document.getElementById("modelHfToken")?.value.trim() || "";
+  const rememberToken = Boolean(document.getElementById("modelRememberToken")?.checked);
+  const hfRepo = document.getElementById("modelHfRepo")?.value.trim() || "";
+  const sdkUrl = document.getElementById("modelSdkUrl")?.value.trim() || "";
+  const maxNumTokens = Number(document.getElementById("modelContextWindow")?.value || 8192);
+  const includeImages = Boolean(document.getElementById("modelIncludeImages")?.checked);
+  const enableThinking = Boolean(document.getElementById("modelEnableThinking")?.checked);
+
+  modelLoadLog = [];
+  btn.disabled = true;
+  appendModelLog(
+    modelSourceMode === "local"
+      ? `Starting local WebGPU load${file ? `: ${file.name}` : ""}…`
+      : `Starting Hugging Face WebGPU load: ${hfRepo}…`
+  );
+
+  try {
+    await window.MedGemmaEngine.loadModel({
+      sourceType: modelSourceMode,
+      file,
+      accessToken,
+      rememberToken,
+      hfRepo,
+      sdkUrl,
+      maxNumTokens,
+      includeImages,
+      enableThinking,
+      onProgress: (msg) => appendModelLog(msg),
+    });
+    appendModelLog("MedGemma 2 E4B is ready for on-device inference!");
+    toast("MedGemma 2 E4B loaded on WebGPU!", "ok");
+    if (state.activeTab === "analysis" || state.activeTab === "chat") renderView();
+  } catch (err) {
+    appendModelLog(`ERROR: ${err?.message || String(err)}`);
+    toast(err?.message || "Failed to load MedGemma 2 E4B.", "err");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function handleUnloadModelClick() {
+  if (!window.MedGemmaEngine) return;
+  await window.MedGemmaEngine.unloadModel();
+  appendModelLog("Model unloaded. Returned to simulated demo mode.");
+  toast("MedGemma unloaded — switched back to simulated mode.", "ok");
+  if (state.activeTab === "analysis" || state.activeTab === "chat") renderView();
+}
+
+function renderMedGemmaStatus(snap) {
+  const isReady = snap.isReady;
+  const isLoading = snap.status === "checking" || snap.status === "loading";
+  const isError = snap.status === "error";
+
+  // Top ribbon
+  const ribbonPill = document.getElementById("ribbonPill");
+  const ribbonText = document.getElementById("ribbonText");
+  if (ribbonPill && ribbonText) {
+    ribbonPill.classList.toggle("live", isReady);
+    if (isReady) {
+      ribbonPill.textContent = "LIVE MEDGEMMA 2 E4B";
+      ribbonText.textContent = "On-device WebGPU inference active on synthetic patient data — preliminary outputs only, not medical advice.";
+    } else {
+      ribbonPill.textContent = "AYUYUKTI DEMO";
+      ribbonText.textContent = "Simulated MedGemma experience with synthetic data (kiosk vitals · blood · ECG · radiology & reports) — not medical advice.";
+    }
+  }
+
+  // Sidebar edge card
+  const edgeCard = document.getElementById("edgeCard");
+  const edgeDot = document.getElementById("edgeDot");
+  const edgeTitle = document.getElementById("edgeTitle");
+  const edgeSub = document.getElementById("edgeSub");
+  const openModelBtn = document.getElementById("openModelBtn");
+  if (edgeCard && edgeDot && edgeTitle && edgeSub && openModelBtn) {
+    edgeCard.classList.toggle("live", isReady);
+    edgeCard.classList.toggle("loading", isLoading);
+    edgeDot.className = `pulse-dot ${isReady ? "" : isLoading ? "amber" : isError ? "red" : "slate"}`;
+    if (isReady) {
+      edgeTitle.textContent = "Live MedGemma 2 E4B";
+      edgeSub.innerHTML = `Running on-device via <strong>WebGPU</strong> (<code>${snap.maxNumTokens}</code> ctx${snap.includeImages ? " · Vision" : ""}${snap.enableThinking ? " · Thinking" : ""}).`;
+      openModelBtn.textContent = "⚙ Manage MedGemma (Live)";
+    } else if (isLoading) {
+      edgeTitle.textContent = "Loading MedGemma…";
+      edgeSub.textContent = snap.statusMessage || "Initializing LiteRT-LM WebGPU runtime…";
+      openModelBtn.textContent = "View Loading Status";
+    } else if (isError) {
+      edgeTitle.textContent = "MedGemma Load Error";
+      edgeSub.textContent = "Fallback simulated mode active. Click to inspect error or retry.";
+      openModelBtn.textContent = "⚙ Retry MedGemma Setup";
+    } else {
+      edgeTitle.textContent = "On-Device Synthesis";
+      edgeSub.innerHTML = `Unites <strong>Kiosk Vitals + Blood + ECG + X-Ray / US / CT / MRI &amp; Reports</strong> locally via <code>LiteRT-LM</code> (~4–5 GB RAM).`;
+      openModelBtn.textContent = "⚙ Configure MedGemma (WebGPU)";
+    }
+  }
+
+  // Topbar compact button
+  const topDot = document.getElementById("topbarModelDot");
+  const topLbl = document.getElementById("topbarModelLabel");
+  if (topDot && topLbl) {
+    topDot.className = `model-btn-dot ${isReady ? "ready" : isLoading ? "loading" : isError ? "error" : ""}`;
+    topLbl.textContent = isReady ? "MedGemma Live" : isLoading ? "Loading…" : "MedGemma";
+  }
+
+  // Camera modal callout
+  const camCallout = document.getElementById("camInfoCallout");
+  if (camCallout) {
+    camCallout.innerHTML = isReady
+      ? `<strong>Live MedGemma 2 E4B Vision Active:</strong> Captured photos stay 100% on your device and will be analyzed directly by on-device MedGemma when you tap <strong>Extract &amp; Analyze</strong>.`
+      : `<strong>How this works:</strong> All photos stay 100% on your device. In simulated demo mode, capture extraction uses sample readings. Load <strong>MedGemma 2 E4B (WebGPU)</strong> from the header or sidebar to run real on-device vision analysis on captured monitor screens, lab reports, ECG traces, and radiology films.`;
+  }
+
+  // Model modal banner & buttons
+  const banner = document.getElementById("modelStatusBanner");
+  const title = document.getElementById("modelStatusTitle");
+  const desc = document.getElementById("modelStatusDesc");
+  const statusBadge = document.getElementById("modelStatusBadge");
+  const unloadBtn = document.getElementById("unloadModelBtn");
+  const loadBtn = document.getElementById("loadModelBtn");
+  if (banner && title && desc && statusBadge && unloadBtn && loadBtn) {
+    banner.className = `model-status-banner ${isReady ? "ready" : isLoading ? "loading" : isError ? "error" : ""}`;
+    if (isReady) {
+      title.textContent = "MedGemma 2 E4B Ready (WebGPU)";
+      const bench = snap.lastBenchmark?.decodeTokPerSec ? ` · Last decode: ${snap.lastBenchmark.decodeTokPerSec} tok/s` : "";
+      desc.textContent = `${snap.sourceLabel || snap.statusMessage}${bench}`;
+      statusBadge.className = "badge b-live";
+      statusBadge.textContent = "LIVE WEBGPU";
+      unloadBtn.hidden = false;
+      loadBtn.textContent = "↻ Reload Model";
+    } else if (isLoading) {
+      title.textContent = "Initializing MedGemma 2 E4B…";
+      desc.textContent = snap.statusMessage;
+      statusBadge.className = "badge b-warning";
+      statusBadge.textContent = "LOADING";
+      unloadBtn.hidden = true;
+      loadBtn.disabled = true;
+    } else if (isError) {
+      title.textContent = "Could Not Load MedGemma";
+      desc.textContent = snap.error || snap.statusMessage;
+      statusBadge.className = "badge b-high";
+      statusBadge.textContent = "ERROR";
+      unloadBtn.hidden = true;
+      loadBtn.disabled = false;
+      loadBtn.textContent = "⚡ Retry Load";
+    } else {
+      title.textContent = "Simulated Mode Active";
+      if (snap.webgpu?.checked) {
+        desc.textContent = snap.webgpu.supported
+          ? `WebGPU detected (${snap.webgpu.adapterName}). Choose a local .litertlm file or Hugging Face token to enable live inference.`
+          : snap.webgpu.reason;
+      } else {
+        desc.textContent = "Choose a local .litertlm file or Hugging Face token to enable live on-device inference.";
+      }
+      statusBadge.className = "badge b-info";
+      statusBadge.textContent = "SIMULATED";
+      unloadBtn.hidden = true;
+      loadBtn.disabled = false;
+      loadBtn.textContent = "⚡ Load MedGemma 2 E4B";
+    }
+  }
+}
+
+function setupMedGemmaUI() {
+  if (!window.MedGemmaEngine) return;
+  window.MedGemmaEngine.subscribe(renderMedGemmaStatus);
+  renderMedGemmaStatus(mgSnapshot());
 }
 
 function openModal(id) { document.getElementById(id).hidden = false; }
@@ -923,31 +1173,51 @@ function buildDemoAnalysis(sc) {
 function renderAnalysis() {
   const sc = activeScenario();
   const anl = state.analyses[sc.id];
+  const snap = mgSnapshot();
+  const isLive = snap.isReady;
 
   let streamHtml = "";
   if (isStreaming || streamLog.length) {
-    streamHtml = `<div class="stream-panel">${streamLog.map((item) => `
-      <div class="stream-step ${item.done ? "done" : "active"}">
-        ${item.done ? "✓" : `<span class="spinner"></span>`} <span>${esc(item.text)}</span>
-      </div>
-    `).join("")}</div>`;
+    streamHtml = `<div class="stream-panel">
+      ${streamLog.map((item) => `
+        <div class="stream-step ${item.done ? "done" : "active"}">
+          ${item.done ? "✓" : `<span class="spinner"></span>`} <span>${esc(item.text)}</span>
+        </div>
+      `).join("")}
+      ${isStreaming && isLive ? `
+        <div style="display:flex;justify-content:flex-end;margin-top:8px;">
+          <button type="button" class="btn btn-danger btn-sm" id="stopAnalysisBtn">■ Stop Generation</button>
+        </div>
+        ${liveThoughtText ? `<div class="live-stream-box" id="liveThoughtStream" style="color:#fde68a;">${esc(liveThoughtText)}</div>` : ""}
+        <div class="live-stream-box" id="liveSynthesisStream">${esc(liveStreamText || "Waiting for first token…")}</div>
+      ` : ""}
+    </div>`;
   }
 
   let bodyHtml = `<div class="card" style="text-align:center;padding:34px;">
+    <div style="margin-bottom:8px;">
+      <span class="badge ${isLive ? "b-live" : "b-info"}">${isLive ? "LIVE MEDGEMMA 2 E4B (WEBGPU)" : "SIMULATED MEDGEMMA DEMO"}</span>
+    </div>
     <h3 style="margin:0 0 6px;">Ready for AyuYukti Cross-Modal Synthesis</h3>
-    <p class="muted" style="max-width:560px;margin:0 auto 14px;">Synthesizes <strong>kiosk vitals</strong>, <strong>${sc.labs.length} blood markers</strong>, <strong>12-lead ECG</strong>, <strong>${sc.scans.length} radiology image(s) &amp; written reports</strong>, and <strong>${sc.history.length} prior visit(s)</strong> (simulated MedGemma demo).</p>
-    <button class="btn btn-primary" id="runSimBtn">✦ Run AyuYukti AI Synthesis</button>
+    <p class="muted" style="max-width:580px;margin:0 auto 14px;">Synthesizes <strong>kiosk vitals</strong>, <strong>${sc.labs.length} blood markers</strong>, <strong>12-lead ECG</strong>, <strong>${sc.scans.length} radiology image(s) &amp; written reports</strong>, and <strong>${sc.history.length} prior visit(s)</strong>${isLive ? ` directly on-device via <strong>MedGemma 2 E4B</strong>${snap.includeImages ? " (including attached scan/ECG images)" : ""}.` : " (simulated mode — load MedGemma 2 E4B for live WebGPU reasoning)."}</p>
+    <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
+      <button class="btn btn-primary" id="runSimBtn">✦ ${isLive ? "Run Live MedGemma Synthesis" : "Run AyuYukti AI Synthesis"}</button>
+      ${!isLive ? `<button class="btn btn-outline" id="openModelFromAnlBtn">⚙ Load Live MedGemma</button>` : ""}
+    </div>
   </div>`;
 
   if (anl && !isStreaming) {
+    const anlIsLive = anl.mode === "medgemma-webgpu";
+    const benchStr = anl.benchmark?.decodeTokPerSec ? ` · ${anl.benchmark.decodeTokPerSec} tok/s` : "";
     bodyHtml = `
       <div class="card">
         <div class="card-head">
-          <div style="display:flex;align-items:center;gap:10px;">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
             <h2 style="margin:0;">AyuYukti Integrated Assessment</h2>
             ${badge(anl.overallRisk)}
+            <span class="badge ${anlIsLive ? "b-live" : "b-info"}">${esc(anl.modelLabel || (anlIsLive ? "MedGemma 2 E4B (WebGPU)" : "Simulated MedGemma"))}</span>
           </div>
-          <span class="muted small">Simulated MedGemma · ${esc(anl.generatedAt)}</span>
+          <span class="muted small">${esc(anl.generatedAt)}${esc(benchStr)}${anl.usedImages ? " · Vision" : ""}</span>
         </div>
 
         ${anl.redFlags.length ? `
@@ -957,7 +1227,14 @@ function renderAnalysis() {
           </div>
         ` : ""}
 
-        <p style="font-size:14px;">${esc(anl.summary)}</p>
+        ${anl.thought ? `
+          <details class="thought-details">
+            <summary>Show MedGemma Reasoning Trace</summary>
+            <pre>${esc(anl.thought)}</pre>
+          </details>
+        ` : ""}
+
+        <p style="font-size:14px;">${anl.isNarrative ? formatChatText(anl.summary) : esc(anl.summary)}</p>
 
         <div class="split-2">
           <div>
@@ -989,8 +1266,16 @@ function renderAnalysis() {
         <h3>Suggested Next Steps</h3>
         <ul>${anl.steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>
 
+        ${anl.rawText ? `
+          <details class="thought-details" style="margin-top:12px;">
+            <summary>View Raw MedGemma Output</summary>
+            <pre>${esc(anl.rawText)}</pre>
+          </details>
+        ` : ""}
+
         <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn btn-outline btn-sm" id="runSimBtn">↻ Re-run Synthesis</button>
+          <button class="btn btn-outline btn-sm" id="runSimBtn">↻ Re-run ${isLive ? "with Live MedGemma" : "Synthesis"}</button>
+          <button class="btn btn-outline btn-sm" id="openModelFromAnlBtn">⚙ ${isLive ? "Manage MedGemma" : "Load Live MedGemma"}</button>
           <button class="btn btn-primary btn-sm" id="openExportFromAnl">⬇ Export AyuYukti Report</button>
         </div>
       </div>
@@ -1003,12 +1288,75 @@ function renderAnalysis() {
 function bindAnalysis() {
   document.getElementById("runSimBtn")?.addEventListener("click", runSimulatedAnalysis);
   document.getElementById("openExportFromAnl")?.addEventListener("click", () => openModal("exportModal"));
+  document.getElementById("openModelFromAnlBtn")?.addEventListener("click", () => openModelModal());
+  document.getElementById("stopAnalysisBtn")?.addEventListener("click", () => {
+    window.MedGemmaEngine?.cancelGeneration();
+    toast("Stopped MedGemma generation.", "ok");
+  });
 }
 
 async function runSimulatedAnalysis() {
   if (isStreaming) return;
   const sc = activeScenario();
+  const snap = mgSnapshot();
   isStreaming = true;
+  liveStreamText = "";
+  liveThoughtText = "";
+
+  if (snap.isReady && window.MedGemmaEngine) {
+    streamLog = [
+      { text: `[1/2] Preparing ${sc.patient.full_name}'s vitals, ${sc.labs.length} labs, ECG & ${sc.scans.length} radiology study(ies)${snap.includeImages ? " + images" : ""}…`, done: true },
+      { text: `[2/2] Running live MedGemma 2 E4B inference on WebGPU…`, done: false },
+    ];
+    renderView();
+    try {
+      const result = await window.MedGemmaEngine.runSynthesis(sc, {
+        helpers: { deriveVitals, classifyLab, classifyEcg, buildDemoAnalysis },
+        includeImages: snap.includeImages,
+        onStatus: (msg) => {
+          streamLog[1].text = `[2/2] ${msg}`;
+          renderView();
+        },
+        onThought: (fullThought) => {
+          liveThoughtText = fullThought;
+          const el = document.getElementById("liveThoughtStream");
+          if (el) {
+            el.textContent = liveThoughtText;
+            el.scrollTop = el.scrollHeight;
+          } else {
+            renderView();
+          }
+        },
+        onText: (fullText) => {
+          liveStreamText = fullText;
+          const el = document.getElementById("liveSynthesisStream");
+          if (el) {
+            el.textContent = liveStreamText;
+            el.scrollTop = el.scrollHeight;
+          }
+        },
+      });
+      streamLog[1].done = true;
+      state.analyses[sc.id] = result;
+      toast("Live MedGemma 2 E4B synthesis complete!", "ok");
+    } catch (err) {
+      streamLog[1].done = true;
+      toast(`MedGemma synthesis failed (${err?.message || err}) — showing simulated fallback.`, "err");
+      state.analyses[sc.id] = {
+        ...buildDemoAnalysis(sc),
+        mode: "simulated",
+        modelLabel: "Simulated MedGemma (Fallback)",
+      };
+    } finally {
+      isStreaming = false;
+      liveStreamText = "";
+      liveThoughtText = "";
+      saveState();
+      renderView();
+    }
+    return;
+  }
+
   const phases = [
     `[1/6] Ingesting kiosk vitals (BP ${sc.vitals.bp_systolic}/${sc.vitals.bp_diastolic}, SpO₂ ${sc.vitals.spo2}%, HR ${sc.vitals.heart_rate})…`,
     `[2/6] Checking ${sc.labs.length} blood report parameters against reference ranges…`,
@@ -1025,7 +1373,11 @@ async function runSimulatedAnalysis() {
     await new Promise((r) => setTimeout(r, 340));
     streamLog[i].done = true;
   }
-  state.analyses[sc.id] = buildDemoAnalysis(sc);
+  state.analyses[sc.id] = {
+    ...buildDemoAnalysis(sc),
+    mode: "simulated",
+    modelLabel: "Simulated MedGemma",
+  };
   isStreaming = false;
   saveState();
   renderView();
@@ -1132,6 +1484,7 @@ function exportReport(fmt) {
       `- **Visit Date:** ${sc.encounterDate}`,
       `- **Chief Complaint:** ${sc.chiefComplaint}`,
       `- **Overall Priority:** ${anl.overallRisk}`,
+      `- **AI Engine:** ${anl.modelLabel || (anl.mode === "medgemma-webgpu" ? "MedGemma 2 E4B (WebGPU)" : "Simulated MedGemma")}`,
       "",
       "## AI Integrated Summary",
       anl.summary,
@@ -1172,7 +1525,7 @@ function exportReport(fmt) {
   </style></head><body>
   <button class="btn" onclick="window.print()">Print / Save PDF</button>
   <h1>AyuYukti <span style="color:#0f766e;font-size:18px;">आयुयुक्ति</span> — Health Intelligence Summary</h1>
-  <div style="color:#64748b;font-size:13px;">${esc(sc.patient.full_name)} · ${sc.patient.age}y ${esc(sc.patient.sex)} · ID ${esc(sc.patient.mrn)} · Visit ${esc(sc.encounterDate)} · Powered by MedGemma</div>
+  <div style="color:#64748b;font-size:13px;">${esc(sc.patient.full_name)} · ${sc.patient.age}y ${esc(sc.patient.sex)} · ID ${esc(sc.patient.mrn)} · Visit ${esc(sc.encounterDate)} · ${esc(anl.modelLabel || (anl.mode === "medgemma-webgpu" ? "MedGemma 2 E4B (WebGPU)" : "Simulated MedGemma"))}</div>
   <div class="warn"><strong>Disclaimer:</strong> ${esc(window.AYUYUKTI_DISCLAIMER)}</div>
   <h2>AI Integrated Summary (Priority: ${esc(anl.overallRisk)})</h2>
   <p>${esc(anl.summary)}</p>
@@ -1381,7 +1734,7 @@ function bindCapturedThumbs() {
       document.getElementById("viewerTitle").textContent = p.label;
       document.getElementById("viewerSubtitle").textContent = `Captured via camera · ${p.time}`;
       document.getElementById("viewerImg").src = p.src;
-      document.getElementById("viewerNote").innerHTML = `<strong>Source:</strong> On-device phone camera capture<br/><strong>Status:</strong> ${esc(p.note || "Stored locally in browser")}`;
+      document.getElementById("viewerNote").innerHTML = `<strong>Source:</strong> On-device phone camera capture<br/><strong>Status:</strong> ${esc(p.note || "Stored locally in browser").replace(/\n/g, "<br/>")}`;
       document.getElementById("vBright").value = 100;
       document.getElementById("vContrast").value = 100;
       document.getElementById("vZoom").value = 100;
@@ -1393,13 +1746,35 @@ function bindCapturedThumbs() {
   });
 }
 
-function commitCapturedPhoto(shouldAnalyze) {
+async function commitCapturedPhoto(shouldAnalyze) {
   if (!camCapturedDataUrl) return;
   const sc = activeScenario();
   const cat = document.getElementById("camCategory").value;
   const modality = document.getElementById("camModality").value;
   const region = document.getElementById("camRegion").value.trim() || "Captured Region";
   const timeStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const snap = mgSnapshot();
+  const analyzeBtn = document.getElementById("camAnalyzeBtn");
+
+  let visionText = "";
+  if (shouldAnalyze && snap.isReady && window.MedGemmaEngine) {
+    if (analyzeBtn) {
+      analyzeBtn.disabled = true;
+      analyzeBtn.textContent = "Analyzing with MedGemma…";
+    }
+    try {
+      toast("Analyzing captured photo on-device with MedGemma 2 E4B…", "ok");
+      const res = await window.MedGemmaEngine.analyzeCapturedImage(camCapturedDataUrl, cat, { modality, region });
+      visionText = res?.text || "";
+    } catch (err) {
+      toast(`Vision analysis failed (${err?.message || err}) — attaching photo.`, "err");
+    } finally {
+      if (analyzeBtn) {
+        analyzeBtn.disabled = false;
+        analyzeBtn.textContent = "✦ Extract & Analyze";
+      }
+    }
+  }
 
   const photos = ensureCapturedList(sc);
   let targetTab = "overview";
@@ -1411,11 +1786,15 @@ function commitCapturedPhoto(shouldAnalyze) {
       label: `Vital Monitor (${timeStr})`,
       time: timeStr,
       src: camCapturedDataUrl,
-      note: shouldAnalyze
-        ? "Simulated reading extracted into Kiosk Vitals (demo mode). Production uses MedGemma 2 E4B vision."
-        : "Attached to Kiosk Vitals.",
+      note: visionText
+        ? `MedGemma 2 E4B Vision:\n${visionText}`
+        : shouldAnalyze
+          ? "Simulated reading extracted into Kiosk Vitals (demo mode). Load MedGemma 2 E4B for live vision."
+          : "Attached to Kiosk Vitals.",
     });
-    if (shouldAnalyze) {
+    if (shouldAnalyze && visionText) {
+      toast("Monitor photo analyzed by MedGemma 2 E4B — tap thumbnail to inspect.", "ok");
+    } else if (shouldAnalyze) {
       // Gentle simulated monitor digit refresh so presenter sees live update
       sc.vitals.bp_systolic = Math.max(95, (sc.vitals.bp_systolic || 138) + 2);
       sc.vitals.spo2 = sc.vitals.spo2 || 96;
@@ -1431,11 +1810,23 @@ function commitCapturedPhoto(shouldAnalyze) {
       label: `Blood Report (${timeStr})`,
       time: timeStr,
       src: camCapturedDataUrl,
-      note: shouldAnalyze
-        ? "Simulated OCR merged sample markers (demo mode). Production uses MedGemma 2 E4B vision."
-        : "Attached to Blood Report.",
+      note: visionText
+        ? `MedGemma 2 E4B Vision:\n${visionText}`
+        : shouldAnalyze
+          ? "Simulated OCR merged sample markers (demo mode). Load MedGemma 2 E4B for live vision."
+          : "Attached to Blood Report.",
     });
-    if (shouldAnalyze) {
+    if (shouldAnalyze && visionText) {
+      const parsed = parseLabText(visionText);
+      if (parsed.length) {
+        const map = new Map(sc.labs.map((l) => [classifyLab(l).name.toLowerCase(), l]));
+        parsed.forEach((l) => map.set(l.name.toLowerCase(), { name: l.name, value: l.value }));
+        sc.labs = [...map.values()];
+        toast(`MedGemma extracted & merged ${parsed.length} lab marker(s)!`, "ok");
+      } else {
+        toast("Blood report analyzed by MedGemma — tap thumbnail to review extracted text.", "ok");
+      }
+    } else if (shouldAnalyze) {
       const sampleParsed = parseLabText("CRP: 26.2 mg/L\nFasting Glucose: 136 mg/dL");
       const map = new Map(sc.labs.map((l) => [classifyLab(l).name.toLowerCase(), l]));
       sampleParsed.forEach((l) => map.set(l.name.toLowerCase(), { name: l.name, value: l.value }));
@@ -1447,9 +1838,11 @@ function commitCapturedPhoto(shouldAnalyze) {
     targetTab = "labs";
   } else if (cat === "ecg") {
     sc.ecg.src = camCapturedDataUrl;
-    sc.ecg.interpretation = (sc.ecg.interpretation || "") +
-      ` [Updated with phone-captured ECG strip at ${timeStr} — ready for MedGemma review.]`;
-    toast("ECG trace captured & attached!", "ok");
+    sc.ecg.interpretation = visionText
+      ? `${visionText}\n\n[MedGemma 2 E4B photo capture at ${timeStr} — preliminary, clinician review required.]`
+      : (sc.ecg.interpretation || "") +
+        ` [Updated with phone-captured ECG strip at ${timeStr} — ready for MedGemma review.]`;
+    toast(visionText ? "ECG strip analyzed by MedGemma 2 E4B!" : "ECG trace captured & attached!", "ok");
     targetTab = "ecg";
   } else if (cat === "radiology_image") {
     sc.scans.push({
@@ -1457,25 +1850,29 @@ function commitCapturedPhoto(shouldAnalyze) {
       modality,
       bodyRegion: region,
       reportStatus: "warning",
-      reportFindings: `Phone-captured ${modality} image (${timeStr}). Awaiting formal radiology report or MedGemma 2 E4B visual analysis.`,
-      reportImpression: "Captured directly from film/viewer for integrated AyuYukti review.",
+      reportFindings: visionText || `Phone-captured ${modality} image (${timeStr}). Awaiting formal radiology report or MedGemma 2 E4B visual analysis.`,
+      reportImpression: visionText
+        ? `Preliminary on-device MedGemma 2 E4B vision observation (${timeStr}) — verify with formal radiologist read.`
+        : "Captured directly from film/viewer for integrated AyuYukti review.",
       src: camCapturedDataUrl,
       roi: null,
     });
-    toast(`${modality} scan captured & added!`, "ok");
+    toast(visionText ? `${modality} scan analyzed by MedGemma 2 E4B!` : `${modality} scan captured & added!`, "ok");
     targetTab = "imaging";
   } else if (cat === "radiology_report") {
+    const fMatch = visionText.match(/Findings\s*:\s*([\s\S]*?)(?:\n\s*Impression\s*:|$)/i);
+    const iMatch = visionText.match(/Impression\s*:\s*([\s\S]*)$/i);
     sc.scans.push({
       id: `sc-rep-${Date.now()}`,
       modality,
       bodyRegion: `${region} (Report Photo)`,
       reportStatus: "warning",
-      reportFindings: `Written ${modality} report photographed at ${timeStr}. Production MedGemma 2 E4B extracts Findings & Impression automatically from this image.`,
-      reportImpression: "Attached for cross-modal correlation with vitals, ECG, and blood panel.",
+      reportFindings: fMatch?.[1]?.trim() || visionText || `Written ${modality} report photographed at ${timeStr}. Load MedGemma 2 E4B to extract Findings & Impression automatically.`,
+      reportImpression: iMatch?.[1]?.trim() || "Attached for cross-modal correlation with vitals, ECG, and blood panel.",
       src: camCapturedDataUrl,
       roi: null,
     });
-    toast("Radiology report photo captured & added!", "ok");
+    toast(visionText ? "Radiology report extracted by MedGemma 2 E4B!" : "Radiology report photo captured & added!", "ok");
     targetTab = "imaging";
   }
 
@@ -1638,25 +2035,39 @@ function renderChat() {
   const msgs = ensureChats();
   const chips = suggestedChips(sc);
   const voiceOk = Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+  const snap = mgSnapshot();
+  const isLive = snap.isReady;
 
   return `
     <div class="chat-shell">
       <div class="chat-header">
         <div>
-          <div class="chat-header-title">💬 AyuYukti AI Chat <span class="badge b-info" style="font-size:9px;">Simulated MedGemma</span></div>
+          <div class="chat-header-title">
+            💬 AyuYukti AI Chat
+            <span class="badge ${isLive ? "b-live" : "b-info"}" style="font-size:9px;">${isLive ? "Live MedGemma 2 E4B" : "Simulated MedGemma"}</span>
+          </div>
           <div class="chat-header-sub">In context: ${esc(sc.patient.full_name)} · Kiosk Vitals · ${sc.labs.length} Labs · ECG · ${sc.scans.length} Scan(s) &amp; Reports</div>
         </div>
-        <button class="btn btn-outline btn-sm" id="clearChatBtn" style="background:rgba(255,255,255,0.12);color:#fff;border-color:rgba(255,255,255,0.28);">Clear</button>
+        <div class="chat-header-actions">
+          <button class="btn btn-outline btn-sm" id="chatModelBtn" style="background:rgba(255,255,255,0.12);color:#fff;border-color:rgba(255,255,255,0.28);">⚙ ${isLive ? "Live Model" : "Load Model"}</button>
+          <button class="btn btn-outline btn-sm" id="clearChatBtn" style="background:rgba(255,255,255,0.12);color:#fff;border-color:rgba(255,255,255,0.28);">Clear</button>
+        </div>
       </div>
 
       <div class="chat-messages" id="chatMessages">
-        ${msgs.map((m) => `
-          <div class="chat-msg ${esc(m.role)}">
-            ${m.role === "assistant" ? formatChatText(m.text) : esc(m.text)}
-            <span class="chat-msg-meta">${m.role === "assistant" ? "AyuYukti · " : ""}${esc(m.time || "")}</span>
+        ${msgs.map((m, idx) => `
+          <div class="chat-msg ${esc(m.role)}" data-msg-idx="${idx}">
+            ${m.role === "assistant" && m.thought ? `
+              <details class="thought-details">
+                <summary>Reasoning Trace</summary>
+                <pre>${esc(m.thought)}</pre>
+              </details>
+            ` : ""}
+            <div class="chat-msg-body">${m.role === "assistant" ? formatChatText(m.text) : esc(m.text)}</div>
+            <span class="chat-msg-meta">${m.role === "assistant" ? `${esc(m.sourceLabel || "AyuYukti")} · ` : ""}${esc(m.time || "")}</span>
           </div>
         `).join("")}
-        ${chatTyping ? `
+        ${chatTyping && !isLive ? `
           <div class="chat-msg assistant">
             <div class="chat-typing"><span></span><span></span><span></span></div>
           </div>
@@ -1669,8 +2080,16 @@ function renderChat() {
 
       <form class="chat-composer" id="chatForm">
         ${voiceOk ? `<button type="button" class="chat-mic-btn" id="chatMicBtn" title="Voice input">🎤</button>` : ""}
+        ${isLive ? `
+          <label class="chat-img-toggle" title="Include ECG & top radiology scan image with next message">
+            <input type="checkbox" id="chatAttachImagesChk" ${chatAttachImages ? "checked" : ""} />
+            <span>📷 Images</span>
+          </label>
+        ` : ""}
         <input type="text" id="chatInput" autocomplete="off" placeholder="Ask about vitals, blood tests, ECG, scans, or red flags…" />
-        <button type="submit" class="btn btn-primary" ${chatTyping ? "disabled" : ""}>Send</button>
+        ${chatTyping && isLive
+          ? `<button type="button" class="btn btn-danger" id="chatStopBtn">Stop</button>`
+          : `<button type="submit" class="btn btn-primary" ${chatTyping ? "disabled" : ""}>Send</button>`}
       </form>
     </div>
   `;
@@ -1680,7 +2099,18 @@ function bindChat() {
   const scrollEl = document.getElementById("chatMessages");
   if (scrollEl) scrollEl.scrollTop = scrollEl.scrollHeight;
 
+  document.getElementById("chatModelBtn")?.addEventListener("click", () => openModelModal());
+
+  document.getElementById("chatAttachImagesChk")?.addEventListener("change", (e) => {
+    chatAttachImages = e.target.checked;
+  });
+
+  document.getElementById("chatStopBtn")?.addEventListener("click", () => {
+    window.MedGemmaEngine?.cancelGeneration();
+  });
+
   document.getElementById("clearChatBtn").addEventListener("click", () => {
+    window.MedGemmaEngine?.cancelGeneration();
     const sc = activeScenario();
     if (!state.chats) state.chats = {};
     state.chats[sc.id] = [];
@@ -1735,9 +2165,73 @@ async function sendChatMessage(text) {
   if (chatTyping) return;
   const sc = activeScenario();
   const msgs = ensureChats();
+  const snap = mgSnapshot();
   const nowStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   msgs.push({ role: "user", text, time: nowStr });
   chatTyping = true;
+
+  if (snap.isReady && window.MedGemmaEngine) {
+    const historySnapshot = msgs.slice(0, -1);
+    const assistantMsg = {
+      role: "assistant",
+      text: "Thinking…",
+      thought: "",
+      sourceLabel: "MedGemma 2 E4B",
+      time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+    };
+    msgs.push(assistantMsg);
+    const msgIdx = msgs.length - 1;
+    saveState();
+    renderView();
+
+    const updateBubble = () => {
+      const container = document.getElementById("chatMessages");
+      const el = container?.querySelector(`[data-msg-idx="${msgIdx}"]`);
+      if (!el) return;
+      const bodyEl = el.querySelector(".chat-msg-body");
+      if (bodyEl) bodyEl.innerHTML = formatChatText(assistantMsg.text);
+      if (assistantMsg.thought) {
+        let details = el.querySelector(".thought-details");
+        if (!details) {
+          details = document.createElement("details");
+          details.className = "thought-details";
+          details.innerHTML = `<summary>Reasoning Trace</summary><pre></pre>`;
+          el.insertBefore(details, bodyEl);
+        }
+        details.querySelector("pre").textContent = assistantMsg.thought;
+      }
+      if (container) container.scrollTop = container.scrollHeight;
+    };
+
+    try {
+      const res = await window.MedGemmaEngine.runChat(sc, historySnapshot, text, {
+        helpers: { deriveVitals, classifyLab, classifyEcg },
+        includeImages: chatAttachImages,
+        onThought: (fullThought) => {
+          assistantMsg.thought = fullThought;
+          updateBubble();
+        },
+        onText: (fullText) => {
+          assistantMsg.text = fullText;
+          updateBubble();
+        },
+      });
+      assistantMsg.text = res?.text || assistantMsg.text || "(No response generated.)";
+      assistantMsg.thought = res?.thought || assistantMsg.thought;
+      assistantMsg.time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    } catch (err) {
+      toast(`MedGemma chat failed (${err?.message || err}) — using simulated fallback.`, "err");
+      assistantMsg.text = generateChatReply(text, sc);
+      assistantMsg.sourceLabel = "Simulated Fallback";
+      assistantMsg.time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    } finally {
+      chatTyping = false;
+      saveState();
+      renderView();
+    }
+    return;
+  }
+
   saveState();
   renderView();
   await new Promise((r) => setTimeout(r, 420));
@@ -1745,6 +2239,7 @@ async function sendChatMessage(text) {
   msgs.push({
     role: "assistant",
     text: reply,
+    sourceLabel: "AyuYukti",
     time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
   });
   chatTyping = false;
@@ -1754,5 +2249,6 @@ async function sendChatMessage(text) {
 
 // ---------- Boot ----------
 setupPWA();
+setupMedGemmaUI();
 bindGlobal();
 renderAll();

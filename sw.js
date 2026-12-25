@@ -1,10 +1,11 @@
 /* Offline-first Service Worker for AyuYukti Demo PWA */
-const CACHE_NAME = "ayuyukti-demo-pwa-v4";
+const CACHE_NAME = "ayuyukti-demo-pwa-v5";
 const PRECACHE_URLS = [
   "./",
   "./index.html",
   "./styles.css",
   "./demo-data.js",
+  "./medgemma-engine.js",
   "./app.js",
   "./manifest.webmanifest",
   "./icons/icon-192.png",

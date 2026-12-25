@@ -8,11 +8,30 @@ It unites:
 - **Blood Report** (manual entry & smart text extraction with automatic reference-range flagging)
 - **12-Lead ECG** (interactive strip viewer, PR/QRS/QTc intervals, ST-segment status, interpretation & upload)
 - **Radiology Images + Written Reports** (X-Ray, Ultrasound, CT, and MRI scans paired with *Findings* and *Impression* text)
-- **AyuYukti AI Synthesis** (simulated cross-modal MedGemma reasoning + longitudinal trend charts)
-- **AyuYukti AI Chat (`💬 Ask AI`)** — Context-aware clinical Q&A over the active patient's kiosk vitals, blood tests, ECG, radiology images/reports, trends, and allergies, with suggested prompt chips, persistent per-patient history, and optional voice input
+- **AyuYukti AI Synthesis** (simulated cross-modal MedGemma reasoning + live **MedGemma 2 E4B WebGPU** mode + longitudinal trend charts)
+- **AyuYukti AI Chat (`💬 Ask AI`)** — Context-aware clinical Q&A over the active patient's kiosk vitals, blood tests, ECG, radiology images/reports, trends, and allergies, with suggested prompt chips, persistent per-patient history, optional voice input, and live streaming from MedGemma 2 E4B
 - **Exportable Summary Reports** (Printable HTML/PDF, Markdown, and JSON)
 
-> **Disclaimer:** This PWA runs a **simulated** MedGemma workflow using synthetic patient data for customer demonstration purposes only. It is **not** a medical device or diagnostic tool.
+> **Disclaimer:** By default this PWA runs a **simulated** MedGemma workflow using synthetic patient data for customer demonstration purposes. When you load MedGemma 2 E4B via WebGPU, outputs remain preliminary and are **not** medical advice or a diagnostic tool.
+
+---
+
+## Live MedGemma 2 E4B (In-Browser WebGPU)
+
+AyuYukti integrates [`@litert-lm/core`](https://developers.google.com/edge/litert-lm/js) (LiteRT-LM WebGPU) so you can run **MedGemma 2 E4B** directly in the browser with no backend server (`medgemma-engine.js`).
+
+Click **Configure MedGemma (WebGPU)** in the sidebar (or **MedGemma** in the top header) to choose a model source:
+
+1. **Local `.litertlm` File (100% offline, recommended for demos):**
+   - Accept the HAI-DEF Terms of Use and download `medgemma-2-e4b-it.litertlm` (~4.69 GB) from [litert-community/medgemma-2-e4b-it-litert-lm](https://huggingface.co/litert-community/medgemma-2-e4b-it-litert-lm).
+   - Select the file inside the modal — weights stay strictly in browser memory.
+2. **Hugging Face Hub (`hf://` URI):**
+   - Accept the HAI-DEF Terms of Use on [litert-community/medgemma-2-e4b-it-litert-lm](https://huggingface.co/litert-community/medgemma-2-e4b-it-litert-lm).
+   - Paste your own Hugging Face **Read** token in the modal (never committed or stored in `localStorage`; optional `sessionStorage` for the current tab only).
+
+When loaded, **AyuYukti AI Synthesis**, **AI Chat**, and **Scan / Camera (Extract & Analyze)** switch to live on-device MedGemma 2 E4B inference with streaming tokens, optional Vision image attachments, optional reasoning trace (`enable_thinking`), and graceful fallback to simulated mode.
+
+**Hardware notes:** Requires a WebGPU-capable browser (e.g., Chrome/Edge) and ~4–5 GB active RAM (8 GB+ VRAM or 12 GB+ unified RAM recommended).
 
 ---
 

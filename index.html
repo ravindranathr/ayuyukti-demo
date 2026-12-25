@@ -17,8 +17,8 @@
 <body>
   <!-- Persistent Demo Banner -->
   <div class="demo-ribbon">
-    <span class="ribbon-pill">AYUYUKTI DEMO</span>
-    <span>Simulated MedGemma experience with synthetic data (kiosk vitals · blood · ECG · radiology &amp; reports) — not medical advice.</span>
+    <span class="ribbon-pill" id="ribbonPill">AYUYUKTI DEMO</span>
+    <span id="ribbonText">Simulated MedGemma experience with synthetic data (kiosk vitals · blood · ECG · radiology &amp; reports) — not medical advice.</span>
     <span class="offline-badge" id="offlineBadge">● Offline-Ready</span>
   </div>
 
@@ -33,12 +33,13 @@
         </div>
       </div>
 
-      <div class="edge-card">
+      <div class="edge-card" id="edgeCard">
         <div class="edge-title">
-          <span class="pulse-dot"></span>
-          <span>On-Device Synthesis</span>
+          <span class="pulse-dot" id="edgeDot"></span>
+          <span id="edgeTitle">On-Device Synthesis</span>
         </div>
-        <div class="edge-sub">Unites <strong>Kiosk Vitals + Blood + ECG + X-Ray / US / CT / MRI &amp; Reports</strong> locally via <code>LiteRT-LM</code> (~4–5 GB RAM).</div>
+        <div class="edge-sub" id="edgeSub">Unites <strong>Kiosk Vitals + Blood + ECG + X-Ray / US / CT / MRI &amp; Reports</strong> locally via <code>LiteRT-LM</code> (~4–5 GB RAM).</div>
+        <button class="edge-action-btn" id="openModelBtn">⚙ Configure MedGemma (WebGPU)</button>
       </div>
 
       <div class="nav-group">
@@ -62,6 +63,10 @@
         <div class="patient-info" id="patientHeader"></div>
         <div class="topbar-actions">
           <select id="mobileScenarioSelect" class="mobile-only scenario-select" aria-label="Choose demo scenario"></select>
+          <button class="btn btn-outline" id="topbarModelBtn" title="Configure in-browser MedGemma 2 E4B">
+            <span class="model-btn-dot" id="topbarModelDot"></span>
+            <span id="topbarModelLabel">MedGemma</span>
+          </button>
           <button class="btn btn-outline" id="openCameraBtn">📷 Scan / Camera</button>
           <button class="btn btn-outline" id="exportReportBtn">⬇ Export</button>
           <button class="btn btn-primary" id="heroAnalyzeBtn">✦ Run AyuYukti AI</button>
@@ -177,7 +182,7 @@
         </div>
       </div>
       <div class="info-callout">
-        <strong>Demo vs. Production:</strong> This PWA simulates AyuYukti reasoning client-side so it installs and runs reliably offline on any phone during customer pitches. Production connects the same experience to real kiosk APIs, DICOM feeds, and local <code>medgemma-2-e4b-it.litertlm</code> inference.
+        <strong>Demo vs. Live WebGPU:</strong> Out of the box, AyuYukti runs simulated client-side reasoning so it loads instantaneously offline during customer pitches. Click <strong>Configure MedGemma (WebGPU)</strong> in the sidebar or header to load a real <code>medgemma-2-e4b-it.litertlm</code> model directly in this browser via <code>@litert-lm/core</code> — either from a local file or using your own Hugging Face access token.
       </div>
     </div>
   </div>
@@ -260,8 +265,102 @@
         </div>
       </div>
 
+      <div class="info-callout" id="camInfoCallout" style="margin-top:12px;">
+        <strong>How this works:</strong> All photos stay 100% on your device. In simulated demo mode, capture extraction uses sample readings. Load <strong>MedGemma 2 E4B (WebGPU)</strong> from the header or sidebar to run real on-device vision analysis on captured monitor screens, lab reports, ECG traces, and radiology films.
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: MedGemma 2 E4B WebGPU Model Configuration -->
+  <div class="modal-backdrop" id="modelModal" hidden>
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <div>
+          <h2>MedGemma 2 E4B · On-Device WebGPU</h2>
+          <div class="muted small">Powered by <code>@litert-lm/core</code> (LiteRT-LM WebGPU) · Falls back to simulated mode when unloaded</div>
+        </div>
+        <button class="icon-btn" data-close="modelModal">×</button>
+      </div>
+
+      <div class="model-status-banner" id="modelStatusBanner">
+        <div>
+          <strong id="modelStatusTitle">Simulated Mode Active</strong>
+          <div class="muted small" id="modelStatusDesc">Checking WebGPU support…</div>
+        </div>
+        <span class="badge b-info" id="modelStatusBadge">SIMULATED</span>
+      </div>
+
+      <div class="model-source-tabs">
+        <button type="button" class="model-source-btn active" data-model-src="local">
+          <strong>📁 Local .litertlm File</strong>
+          <small>100% offline · No token needed</small>
+        </button>
+        <button type="button" class="model-source-btn" data-model-src="hf">
+          <strong>🤗 Hugging Face Hub</strong>
+          <small>Streams gated repo with your HF token</small>
+        </button>
+      </div>
+
+      <div class="model-pane" id="modelPaneLocal">
+        <label><span>Select <code>medgemma-2-e4b-it.litertlm</code> (~4.69 GB)</span>
+          <input type="file" id="modelLocalFile" accept=".litertlm,.bin,.task,*/*" />
+        </label>
+        <div class="muted small" style="margin-top:6px;">
+          Download the official quantized bundle from <a class="model-link" href="https://huggingface.co/litert-community/medgemma-2-e4b-it-litert-lm" target="_blank" rel="noopener noreferrer">litert-community/medgemma-2-e4b-it-litert-lm</a> (HAI-DEF terms required), then select it here. Weights stay strictly in your browser memory.
+        </div>
+      </div>
+
+      <div class="model-pane" id="modelPaneHf" hidden>
+        <label><span>Hugging Face Repository (<code>hf://</code> URI)</span>
+          <input type="text" id="modelHfRepo" value="hf://litert-community/medgemma-2-e4b-it-litert-lm" />
+        </label>
+        <label style="margin-top:10px;">Your Hugging Face Access Token (Read scope)
+          <input type="password" id="modelHfToken" placeholder="hf_..." autocomplete="off" spellcheck="false" />
+        </label>
+        <label class="row-check" style="margin-top:8px;font-weight:500;">
+          <input type="checkbox" id="modelRememberToken" />
+          <span>Remember token for this browser tab only (<code>sessionStorage</code>)</span>
+        </label>
+        <div class="muted small" style="margin-top:6px;">
+          First accept the HAI-DEF Terms of Use at <a class="model-link" href="https://huggingface.co/litert-community/medgemma-2-e4b-it-litert-lm" target="_blank" rel="noopener noreferrer">litert-community/medgemma-2-e4b-it-litert-lm</a>. Your token is never sent anywhere except Hugging Face and is never persisted to disk or code.
+        </div>
+      </div>
+
+      <div class="model-options-grid">
+        <label>Context Window
+          <select id="modelContextWindow">
+            <option value="8192" selected>8,192 tokens (Recommended)</option>
+            <option value="4096">4,096 tokens (Lower RAM)</option>
+          </select>
+        </label>
+        <div style="display:flex;flex-direction:column;gap:8px;justify-content:center;">
+          <label class="row-check"><input type="checkbox" id="modelIncludeImages" /> Attach ECG &amp; scan images (Vision)</label>
+          <label class="row-check"><input type="checkbox" id="modelEnableThinking" /> Enable reasoning / thinking trace</label>
+        </div>
+      </div>
+
+      <details class="model-adv">
+        <summary>Advanced Runtime Settings</summary>
+        <label><span><code>@litert-lm/core</code> ESM CDN URL</span>
+          <input type="url" id="modelSdkUrl" value="https://cdn.jsdelivr.net/npm/@litert-lm/core/+esm" />
+        </label>
+        <div class="muted small" style="margin-top:6px;">
+          Hardware recommendation: 8 GB+ dedicated GPU VRAM or 12 GB+ unified RAM (~4–5 GB active footprint for MedGemma 2 E4B INT4/INT8).
+        </div>
+      </details>
+
+      <div class="model-log" id="modelLog" hidden></div>
+
+      <div class="modal-foot" style="flex-wrap:wrap;gap:8px;">
+        <button type="button" class="btn btn-danger" id="unloadModelBtn" hidden>Unload &amp; Use Simulated</button>
+        <div style="display:flex;gap:8px;margin-left:auto;flex-wrap:wrap;">
+          <button type="button" class="btn btn-outline" data-close="modelModal">Close</button>
+          <button type="button" class="btn btn-primary" id="loadModelBtn">⚡ Load MedGemma 2 E4B</button>
+        </div>
+      </div>
+
       <div class="info-callout" style="margin-top:12px;">
-        <strong>How this works:</strong> All photos stay 100% on your device. In this offline demo PWA, capture extraction uses simulated sample readings so you can pitch the full flow anywhere. Production runs on-device <strong>MedGemma 2 E4B</strong> vision via <code>LiteRT-LM</code> to read real monitor digits, lab reports, ECG traces, and radiology films.
+        <strong>Disclaimer:</strong> MedGemma 2 is a Health AI Developer Foundations (HAI-DEF) base model. Outputs are preliminary, require independent clinician verification, and are <strong>not</strong> medical advice or a diagnostic tool.
       </div>
     </div>
   </div>
@@ -275,6 +374,7 @@
   <div id="toastStack" class="toast-stack"></div>
 
   <script src="./demo-data.js"></script>
+  <script src="./medgemma-engine.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>
