@@ -1,5 +1,5 @@
 /* Offline-first Service Worker for AyuYukti Demo PWA */
-const CACHE_NAME = "ayuyukti-demo-pwa-v6";
+const CACHE_NAME = "ayuyukti-demo-pwa-v7";
 const PRECACHE_URLS = [
   "./",
   "./index.html",
