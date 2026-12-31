@@ -22,9 +22,47 @@
     <span class="offline-badge" id="offlineBadge">● Offline-Ready</span>
   </div>
 
+  <!-- Mobile Slide-Over Menu Drawer -->
+  <div class="drawer-backdrop" id="mobileDrawerBackdrop" hidden></div>
+  <aside class="mobile-drawer" id="mobileDrawer" role="dialog" aria-modal="true" aria-label="AyuYukti menu" hidden>
+    <div class="drawer-head">
+      <div class="brand">
+        <img src="./icons/icon-192.png" alt="AyuYukti logo" class="brand-logo" />
+        <div>
+          <div class="brand-title">AyuYukti <span class="brand-sanskrit">आयुयुक्ति</span></div>
+          <div class="brand-sub">Powered by MedGemma</div>
+        </div>
+      </div>
+      <button type="button" class="icon-btn drawer-close" id="closeMobileMenuBtn" aria-label="Close menu">×</button>
+    </div>
+
+    <div class="edge-card" id="mobileEdgeCard">
+      <div class="edge-title">
+        <span class="pulse-dot slate" id="mobileEdgeDot"></span>
+        <span id="mobileEdgeTitle">On-Device Synthesis</span>
+      </div>
+      <div class="edge-sub" id="mobileEdgeSub">Simulated demo mode active. Configure live MedGemma 2 E4B WebGPU anytime.</div>
+      <button type="button" class="edge-action-btn" id="mobileOpenModelBtn">Configure MedGemma (WebGPU)</button>
+    </div>
+
+    <div class="nav-group">
+      <div class="nav-label">Customer Demo Scenarios</div>
+      <div id="mobileScenarioList" class="scenario-list"></div>
+    </div>
+
+    <div class="nav-group">
+      <div class="nav-label">Tools &amp; Actions</div>
+      <button type="button" class="side-btn" id="mobileExportBtn">Export Summary Report</button>
+      <button type="button" class="side-btn" id="mobileOpenTourBtn">Start Guided Walkthrough</button>
+      <button type="button" class="side-btn" id="mobileOpenArchBtn">How AyuYukti Works</button>
+      <button type="button" class="side-btn" id="mobileInstallBtn">Install AyuYukti (PWA)</button>
+      <button type="button" class="side-btn subtle" id="mobileResetDemoBtn">Reset Demo Data</button>
+    </div>
+  </aside>
+
   <div class="shell">
     <!-- Desktop Sidebar -->
-    <aside class="sidebar">
+    <aside class="sidebar" aria-label="Scenarios and tools">
       <div class="brand">
         <img src="./icons/icon-192.png" alt="AyuYukti logo" class="brand-logo" />
         <div>
@@ -35,11 +73,11 @@
 
       <div class="edge-card" id="edgeCard">
         <div class="edge-title">
-          <span class="pulse-dot" id="edgeDot"></span>
+          <span class="pulse-dot slate" id="edgeDot"></span>
           <span id="edgeTitle">On-Device Synthesis</span>
         </div>
-        <div class="edge-sub" id="edgeSub">Unites <strong>Kiosk Vitals + Blood + ECG + X-Ray / US / CT / MRI &amp; Reports</strong> locally via <code>LiteRT-LM</code> (~4–5 GB RAM).</div>
-        <button class="edge-action-btn" id="openModelBtn">⚙ Configure MedGemma (WebGPU)</button>
+        <div class="edge-sub" id="edgeSub">Instant simulated demo mode active. Switch to live on-device <strong>MedGemma 2 E4B</strong> anytime (~4–5 GB RAM).</div>
+        <button type="button" class="edge-action-btn" id="openModelBtn">Configure MedGemma</button>
       </div>
 
       <div class="nav-group">
@@ -49,10 +87,22 @@
 
       <div class="nav-group">
         <div class="nav-label">Presentation Tools</div>
-        <button class="side-btn" id="openTourBtn">★ Start Guided Walkthrough</button>
-        <button class="side-btn" id="openArchBtn">◈ How AyuYukti Works</button>
-        <button class="side-btn" id="installBtn">⬇ Install AyuYukti (PWA)</button>
-        <button class="side-btn subtle" id="resetDemoBtn">↺ Reset Demo Data</button>
+        <button type="button" class="side-btn" id="openTourBtn">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+          <span>Start Guided Walkthrough</span>
+        </button>
+        <button type="button" class="side-btn" id="openArchBtn">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+          <span>How AyuYukti Works</span>
+        </button>
+        <button type="button" class="side-btn" id="installBtn">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span>Install AyuYukti (PWA)</span>
+        </button>
+        <button type="button" class="side-btn subtle" id="resetDemoBtn">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+          <span>Reset Demo Data</span>
+        </button>
       </div>
     </aside>
 
@@ -60,28 +110,46 @@
     <main class="main">
       <!-- Header -->
       <header class="topbar">
-        <div class="patient-info" id="patientHeader"></div>
-        <div class="topbar-actions">
-          <select id="mobileScenarioSelect" class="mobile-only scenario-select" aria-label="Choose demo scenario"></select>
-          <button class="btn btn-outline" id="topbarModelBtn" title="Configure in-browser MedGemma 2 E4B">
-            <span class="model-btn-dot" id="topbarModelDot"></span>
-            <span id="topbarModelLabel">MedGemma</span>
+        <div class="topbar-patient-row">
+          <button type="button" class="icon-btn mobile-only menu-trigger" id="openMobileMenuBtn" aria-label="Open menu" aria-expanded="false" aria-controls="mobileDrawer">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+            <span class="menu-status-dot" id="menuStatusDot"></span>
           </button>
-          <button class="btn btn-outline" id="openCameraBtn">📷 Scan / Camera</button>
-          <button class="btn btn-outline" id="exportReportBtn">⬇ Export</button>
-          <button class="btn btn-primary" id="heroAnalyzeBtn">✦ Run AyuYukti AI</button>
+          <div class="patient-info" id="patientHeader"></div>
+        </div>
+
+        <div class="topbar-actions">
+          <button type="button" class="btn btn-outline desktop-only-inline" id="topbarModelBtn" title="Configure in-browser MedGemma 2 E4B">
+            <span class="model-btn-dot" id="topbarModelDot"></span>
+            <span id="topbarModelLabel">Demo Mode</span>
+          </button>
+          <button type="button" class="btn btn-outline" id="openCameraBtn">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+            <span class="btn-lbl-responsive">Scan</span>
+          </button>
+          <button type="button" class="btn btn-outline desktop-only-inline" id="exportReportBtn">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span>Export</span>
+          </button>
+          <button type="button" class="btn btn-primary" id="heroAnalyzeBtn">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/></svg>
+            <span id="heroAnalyzeLbl">Run AyuYukti AI</span>
+          </button>
         </div>
       </header>
 
       <!-- Desktop Tabs -->
-      <nav class="tabs" id="desktopTabs" role="tablist">
-        <button class="tab active" data-tab="overview">Kiosk Vitals</button>
-        <button class="tab" data-tab="labs">Blood Report</button>
-        <button class="tab" data-tab="ecg">ECG</button>
-        <button class="tab" data-tab="imaging">Radiology &amp; Reports</button>
-        <button class="tab" data-tab="analysis">AyuYukti AI</button>
-        <button class="tab" data-tab="chat">AI Chat</button>
-        <button class="tab" data-tab="timeline">History Trends</button>
+      <nav class="tabs" id="desktopTabs" role="tablist" aria-label="Patient record sections">
+        <button type="button" class="tab active" role="tab" aria-selected="true" data-tab="overview">Kiosk Vitals</button>
+        <button type="button" class="tab" role="tab" aria-selected="false" data-tab="labs">Blood Report</button>
+        <button type="button" class="tab" role="tab" aria-selected="false" data-tab="ecg">ECG</button>
+        <button type="button" class="tab" role="tab" aria-selected="false" data-tab="imaging">Radiology &amp; Reports</button>
+        <button type="button" class="tab" role="tab" aria-selected="false" data-tab="analysis">
+          <span>AyuYukti AI</span>
+          <span class="tab-stale-dot" id="analysisStaleDot" title="Patient data changed since last synthesis" hidden></span>
+        </button>
+        <button type="button" class="tab" role="tab" aria-selected="false" data-tab="chat">AI Chat</button>
+        <button type="button" class="tab" role="tab" aria-selected="false" data-tab="timeline">History Trends</button>
       </nav>
 
       <!-- Dynamic Page Area -->
@@ -89,30 +157,57 @@
     </main>
   </div>
 
-  <!-- Mobile Bottom Navigation -->
-  <nav class="bottom-nav mobile-only" id="mobileTabs">
-    <button class="bnav-btn active" data-tab="overview"><span>◉</span><small>Vitals</small></button>
-    <button class="bnav-btn" data-tab="labs"><span>▤</span><small>Labs</small></button>
-    <button class="bnav-btn" data-tab="ecg"><span>〰</span><small>ECG</small></button>
-    <button class="bnav-btn" data-tab="imaging"><span>◫</span><small>Scans</small></button>
-    <button class="bnav-btn" data-tab="analysis"><span>✦</span><small>AI</small></button>
-    <button class="bnav-btn" data-tab="timeline"><span>◿</span><small>Trends</small></button>
+  <!-- Mobile Bottom Navigation (includes AI Chat so no FAB blocks content) -->
+  <nav class="bottom-nav mobile-only" id="mobileTabs" aria-label="Mobile navigation">
+    <button type="button" class="bnav-btn active" data-tab="overview">
+      <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+      <small>Vitals</small>
+    </button>
+    <button type="button" class="bnav-btn" data-tab="labs">
+      <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6"/><path d="M10 9h4"/><path d="M10 3v6l-4 9a2 2 0 0 0 1.8 3h8.4a2 2 0 0 0 1.8-3l-4-9V3"/></svg>
+      <small>Labs</small>
+    </button>
+    <button type="button" class="bnav-btn" data-tab="ecg">
+      <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>
+      <small>ECG</small>
+    </button>
+    <button type="button" class="bnav-btn" data-tab="imaging">
+      <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
+      <small>Scans</small>
+    </button>
+    <button type="button" class="bnav-btn" data-tab="analysis">
+      <span class="bnav-ic-wrap">
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/></svg>
+        <span class="tab-stale-dot mobile" id="mobileAnalysisStaleDot" hidden></span>
+      </span>
+      <small>AI</small>
+    </button>
+    <button type="button" class="bnav-btn" data-tab="chat">
+      <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+      <small>Chat</small>
+    </button>
+    <button type="button" class="bnav-btn" data-tab="timeline">
+      <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg>
+      <small>Trends</small>
+    </button>
   </nav>
 
-  <!-- Modal: Image / ECG Viewer -->
-  <div class="modal-backdrop" id="viewerModal" hidden>
+  <!-- Modal: Image / ECG Viewer (ROI pinned to scaled wrapper) -->
+  <div class="modal-backdrop" id="viewerModal" role="dialog" aria-modal="true" aria-labelledby="viewerTitle" hidden>
     <div class="modal modal-xl">
       <div class="modal-head">
         <div>
           <h2 id="viewerTitle">Scan Viewer</h2>
           <div class="muted small" id="viewerSubtitle"></div>
         </div>
-        <button class="icon-btn" data-close="viewerModal">×</button>
+        <button type="button" class="icon-btn" data-close="viewerModal" aria-label="Close viewer">×</button>
       </div>
       <div class="viewer-layout">
-        <div class="viewer-stage">
-          <img id="viewerImg" src="" alt="Diagnostic preview" />
-          <div id="viewerOverlay" class="viewer-roi" hidden></div>
+        <div class="viewer-stage" id="viewerStage">
+          <div class="viewer-img-wrap" id="viewerImgWrap">
+            <img id="viewerImg" src="" alt="Diagnostic preview" />
+            <div id="viewerOverlay" class="viewer-roi" hidden></div>
+          </div>
         </div>
         <div class="viewer-sidebar">
           <label>Brightness <span id="vBrightLbl">100%</span>
@@ -126,7 +221,7 @@
           </label>
           <label class="row-check"><input type="checkbox" id="vInvert" /> Invert Grayscale</label>
           <label class="row-check"><input type="checkbox" id="vAnnot" checked /> Show AI Attention Region</label>
-          <button class="btn btn-outline btn-sm" id="vReset">Reset Controls</button>
+          <button type="button" class="btn btn-outline btn-sm" id="vReset">Reset Controls</button>
           <div class="viewer-note" id="viewerNote"></div>
         </div>
       </div>
@@ -134,29 +229,29 @@
   </div>
 
   <!-- Modal: Guided Walkthrough Tour -->
-  <div class="modal-backdrop" id="tourModal" hidden>
+  <div class="modal-backdrop" id="tourModal" role="dialog" aria-modal="true" aria-labelledby="tourModalTitle" hidden>
     <div class="modal">
       <div class="modal-head">
-        <h2>AyuYukti · Customer Demo Tour</h2>
-        <button class="icon-btn" data-close="tourModal">×</button>
+        <h2 id="tourModalTitle">AyuYukti · Customer Demo Tour</h2>
+        <button type="button" class="icon-btn" data-close="tourModal" aria-label="Close tour">×</button>
       </div>
       <div id="tourBody"></div>
       <div class="modal-foot">
         <span class="muted small" id="tourStepLabel"></span>
         <div style="display:flex;gap:8px;">
-          <button class="btn btn-outline" id="tourPrevBtn">Back</button>
-          <button class="btn btn-primary" id="tourNextBtn">Next Step</button>
+          <button type="button" class="btn btn-outline" id="tourPrevBtn">Back</button>
+          <button type="button" class="btn btn-primary" id="tourNextBtn">Next Step</button>
         </div>
       </div>
     </div>
   </div>
 
   <!-- Modal: On-Device Architecture Pitch -->
-  <div class="modal-backdrop" id="archModal" hidden>
+  <div class="modal-backdrop" id="archModal" role="dialog" aria-modal="true" aria-labelledby="archModalTitle" hidden>
     <div class="modal modal-lg">
       <div class="modal-head">
-        <h2>How AyuYukti (आयुयुक्ति) Works</h2>
-        <button class="icon-btn" data-close="archModal">×</button>
+        <h2 id="archModalTitle">How AyuYukti (आयुयुक्ति) Works</h2>
+        <button type="button" class="icon-btn" data-close="archModal" aria-label="Close dialog">×</button>
       </div>
       <p class="muted small" style="margin-top:-6px;">In classical Sanskrit medicine, <strong>Yukti</strong> means arriving at clinical understanding by synthesizing multiple sources of evidence together — never one reading in isolation.</p>
       <div class="arch-grid">
@@ -172,8 +267,8 @@
         </div>
         <div class="arch-step">
           <div class="arch-num">3</div>
-          <h3>MedGemma 2 E4B (LiteRT-LM)</h3>
-          <p>Quantized multimodal model runs on-device (~4–5 GB RAM) or on-prem clinic server — keeping sensitive patient data private.</p>
+          <h3>On-Device MedGemma AI</h3>
+          <p>Runs quantized multimodal MedGemma 2 E4B locally (~4–5 GB RAM) or on-prem clinic server — keeping sensitive patient data private.</p>
         </div>
         <div class="arch-step">
           <div class="arch-num">4</div>
@@ -182,122 +277,172 @@
         </div>
       </div>
       <div class="info-callout">
-        <strong>Demo vs. Live WebGPU:</strong> Out of the box, AyuYukti runs simulated client-side reasoning so it loads instantaneously offline during customer pitches. Click <strong>Configure MedGemma (WebGPU)</strong> in the sidebar or header to load a real <code>medgemma-2-e4b-it.litertlm</code> model directly in this browser via <code>@litert-lm/core</code> — either from a local file or using your own Hugging Face access token.
+        <strong>Demo vs. Live WebGPU:</strong> Out of the box, AyuYukti runs simulated client-side reasoning so it loads instantaneously offline during customer pitches. Open <strong>Configure MedGemma</strong> to load a real <code>medgemma-2-e4b-it.litertlm</code> model directly in this browser via WebGPU.
       </div>
     </div>
   </div>
 
   <!-- Modal: Export Menu -->
-  <div class="modal-backdrop" id="exportModal" hidden>
+  <div class="modal-backdrop" id="exportModal" role="dialog" aria-modal="true" aria-labelledby="exportModalTitle" hidden>
     <div class="modal modal-sm">
       <div class="modal-head">
-        <h2>Export AyuYukti Report</h2>
-        <button class="icon-btn" data-close="exportModal">×</button>
+        <h2 id="exportModalTitle">Export AyuYukti Report</h2>
+        <button type="button" class="icon-btn" data-close="exportModal" aria-label="Close export menu">×</button>
       </div>
-      <p class="muted small">Generate a complete summary (vitals, blood report, ECG, radiology images &amp; reports, AI synthesis) directly on-device.</p>
+      <p class="muted small">Generate a complete summary (kiosk vitals, blood report, ECG, radiology images &amp; reports, AI synthesis) directly on-device.</p>
       <div class="export-stack">
-        <button class="btn btn-primary btn-full" id="dlHtmlBtn">🖨 Printable HTML / Save as PDF</button>
-        <button class="btn btn-outline btn-full" id="dlMdBtn">↓ Download Markdown (.md)</button>
-        <button class="btn btn-outline btn-full" id="dlJsonBtn">{} Download Structured JSON</button>
+        <button type="button" class="btn btn-primary btn-full" id="dlHtmlBtn">Preview &amp; Print / Save as PDF</button>
+        <button type="button" class="btn btn-outline btn-full" id="dlMdBtn">Download Markdown (.md)</button>
+        <button type="button" class="btn btn-outline btn-full" id="dlJsonBtn">Download Structured JSON</button>
       </div>
     </div>
   </div>
 
-  <!-- Modal: Phone Camera Scanner (Vital Monitor, Blood Report, ECG, Radiology Image/Report) -->
-  <div class="modal-backdrop" id="cameraModal" hidden>
+  <!-- Modal: In-App Print Preview (popup-blocker safe for mobile PWAs) -->
+  <div class="modal-backdrop" id="printPreviewModal" role="dialog" aria-modal="true" aria-labelledby="printPreviewTitle" hidden>
+    <div class="modal modal-xl">
+      <div class="modal-head no-print">
+        <div>
+          <h2 id="printPreviewTitle">Printable Report Preview</h2>
+          <div class="muted small">Includes kiosk vitals, blood report, ECG, radiology reports, and AI synthesis</div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button type="button" class="btn btn-primary btn-sm" id="triggerPrintBtn">Print / Save PDF</button>
+          <button type="button" class="icon-btn" data-close="printPreviewModal" aria-label="Close preview">×</button>
+        </div>
+      </div>
+      <div class="print-preview-body" id="printArea"></div>
+    </div>
+  </div>
+
+  <!-- Modal: Phone Camera Scanner with Review-Before-Save -->
+  <div class="modal-backdrop" id="cameraModal" role="dialog" aria-modal="true" aria-labelledby="cameraModalTitle" hidden>
     <div class="modal modal-lg">
       <div class="modal-head">
         <div>
-          <h2>AyuYukti Camera Capture</h2>
+          <h2 id="cameraModalTitle">AyuYukti Camera Capture</h2>
           <div class="muted small">Snap a photo of a vital monitor, blood report, ECG printout, or radiology image/report</div>
         </div>
-        <button class="icon-btn" data-close="cameraModal">×</button>
+        <button type="button" class="icon-btn" data-close="cameraModal" aria-label="Close camera">×</button>
       </div>
 
-      <div class="cam-target-row">
-        <label style="flex:1;min-width:190px;">What are you capturing?
-          <select id="camCategory">
-            <option value="vitals_monitor">Vital Monitor Screen (BP / SpO₂ / HR / Temp)</option>
-            <option value="blood_report">Blood Report (Printout / PDF Screen)</option>
-            <option value="ecg">ECG Strip / Printout</option>
-            <option value="radiology_image">Radiology Image (X-Ray / US / CT / MRI)</option>
-            <option value="radiology_report">Radiology Written Report</option>
-          </select>
-        </label>
-        <label id="camModalityWrap" hidden style="min-width:130px;">Modality
-          <select id="camModality">
-            <option value="X-ray">X-ray</option>
-            <option value="Ultrasound">Ultrasound</option>
-            <option value="CT">CT</option>
-            <option value="MRI">MRI</option>
-          </select>
-        </label>
-        <label id="camRegionWrap" hidden style="flex:1;min-width:150px;">Body Region
-          <input type="text" id="camRegion" placeholder="e.g. Chest PA, Brain" value="Chest PA" />
-        </label>
+      <div id="camCaptureStep">
+        <div class="cam-target-row">
+          <label style="flex:1;min-width:190px;">What are you capturing?
+            <select id="camCategory">
+              <option value="vitals_monitor">Vital Monitor Screen (BP / SpO₂ / HR / Temp)</option>
+              <option value="blood_report">Blood Report (Printout / PDF Screen)</option>
+              <option value="ecg">ECG Strip / Printout</option>
+              <option value="radiology_image">Radiology Image (X-Ray / US / CT / MRI)</option>
+              <option value="radiology_report">Radiology Written Report</option>
+            </select>
+          </label>
+          <label id="camModalityWrap" hidden style="min-width:130px;">Modality
+            <select id="camModality">
+              <option value="X-ray">X-ray</option>
+              <option value="Ultrasound">Ultrasound</option>
+              <option value="CT">CT</option>
+              <option value="MRI">MRI</option>
+            </select>
+          </label>
+          <label id="camRegionWrap" hidden style="flex:1;min-width:150px;">Body Region
+            <input type="text" id="camRegion" placeholder="e.g. Chest PA, Brain" value="Chest PA" />
+          </label>
+        </div>
+
+        <div class="cam-stage" id="camStage">
+          <video id="camVideo" autoplay playsinline muted></video>
+          <img id="camPreview" alt="Captured preview" hidden />
+          <div class="cam-frame-guide" id="camGuide">
+            <span id="camGuideText">Align monitor or report inside frame</span>
+          </div>
+          <div class="cam-fallback" id="camFallback" hidden>
+            <p id="camFallbackMsg">Live camera preview unavailable in this browser or context. Use your phone's native camera shutter below.</p>
+          </div>
+        </div>
+        <canvas id="camCanvas" hidden></canvas>
+
+        <div class="cam-controls">
+          <label class="btn btn-outline" style="cursor:pointer;flex-direction:row;">
+            Native Camera / Photo
+            <input type="file" id="camFileInput" accept="image/*" capture="environment" hidden />
+          </label>
+          <div id="camLiveBtns" style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-outline" id="camFlipBtn">Flip Camera</button>
+            <button type="button" class="btn btn-primary" id="camShutterBtn">Capture Photo</button>
+          </div>
+          <div id="camReviewBtns" hidden style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-outline" id="camRetakeBtn">Retake</button>
+            <button type="button" class="btn btn-outline" id="camAttachOnlyBtn">Attach Only</button>
+            <button type="button" class="btn btn-primary" id="camAnalyzeBtn">Extract &amp; Review</button>
+          </div>
+        </div>
       </div>
 
-      <div class="cam-stage" id="camStage">
-        <video id="camVideo" autoplay playsinline muted></video>
-        <img id="camPreview" alt="Captured preview" hidden />
-        <div class="cam-frame-guide" id="camGuide">
-          <span id="camGuideText">Align monitor or report inside frame</span>
+      <!-- Review Extracted Values Step (verify before saving / running AI) -->
+      <div id="camExtractReviewStep" hidden>
+        <div class="review-step-banner">
+          <strong id="camReviewTitle">Verify Extracted Values Before Saving</strong>
+          <span class="badge b-info" id="camReviewModeBadge">SIMULATED OCR</span>
         </div>
-        <div class="cam-fallback" id="camFallback" hidden>
-          <p id="camFallbackMsg">Live camera preview unavailable in this browser or context. Use your phone's native camera shutter below.</p>
+        <div class="cam-review-grid">
+          <div class="cam-review-thumb-wrap">
+            <img id="camReviewThumb" alt="Captured photo preview" />
+          </div>
+          <div class="cam-review-fields" id="camReviewFields"></div>
         </div>
-      </div>
-      <canvas id="camCanvas" hidden></canvas>
-
-      <div class="cam-controls">
-        <label class="btn btn-outline" style="cursor:pointer;flex-direction:row;">
-          📱 Native Camera / Photo
-          <input type="file" id="camFileInput" accept="image/*" capture="environment" hidden />
-        </label>
-        <div id="camLiveBtns" style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button type="button" class="btn btn-outline" id="camFlipBtn">↻ Flip Camera</button>
-          <button type="button" class="btn btn-primary" id="camShutterBtn">● Capture Photo</button>
-        </div>
-        <div id="camReviewBtns" hidden style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button type="button" class="btn btn-outline" id="camRetakeBtn">↺ Retake</button>
-          <button type="button" class="btn btn-outline" id="camAttachOnlyBtn">Attach Only</button>
-          <button type="button" class="btn btn-primary" id="camAnalyzeBtn">✦ Extract &amp; Analyze</button>
+        <div class="modal-foot" style="flex-wrap:wrap;gap:8px;">
+          <button type="button" class="btn btn-outline" id="camBackToPhotoBtn">Back to Photo</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-left:auto;">
+            <button type="button" class="btn btn-outline" id="camSaveOnlyBtn">Save &amp; View Tab</button>
+            <button type="button" class="btn btn-primary" id="camSaveAndAnalyzeBtn">Save &amp; Run AI</button>
+          </div>
         </div>
       </div>
 
       <div class="info-callout" id="camInfoCallout" style="margin-top:12px;">
-        <strong>How this works:</strong> All photos stay 100% on your device. In simulated demo mode, capture extraction uses sample readings. Load <strong>MedGemma 2 E4B (WebGPU)</strong> from the header or sidebar to run real on-device vision analysis on captured monitor screens, lab reports, ECG traces, and radiology films.
+        <strong>How this works:</strong> All photos stay 100% on your device. In simulated demo mode, extraction uses sample readings so you can test the review workflow. Load <strong>MedGemma 2 E4B (WebGPU)</strong> for live on-device vision analysis.
       </div>
     </div>
   </div>
 
   <!-- Modal: MedGemma 2 E4B WebGPU Model Configuration -->
-  <div class="modal-backdrop" id="modelModal" hidden>
+  <div class="modal-backdrop" id="modelModal" role="dialog" aria-modal="true" aria-labelledby="modelModalTitle" hidden>
     <div class="modal modal-lg">
       <div class="modal-head">
         <div>
-          <h2>MedGemma 2 E4B · On-Device WebGPU</h2>
-          <div class="muted small">Powered by <code>@litert-lm/core</code> (LiteRT-LM WebGPU) · Falls back to simulated mode when unloaded</div>
+          <h2 id="modelModalTitle">MedGemma 2 E4B · On-Device AI</h2>
+          <div class="muted small">Choose instant Demo Mode or load real MedGemma 2 E4B locally in your browser (WebGPU)</div>
         </div>
-        <button class="icon-btn" data-close="modelModal">×</button>
+        <button type="button" class="icon-btn" data-close="modelModal" aria-label="Close model settings">×</button>
       </div>
 
       <div class="model-status-banner" id="modelStatusBanner">
         <div>
-          <strong id="modelStatusTitle">Simulated Mode Active</strong>
+          <strong id="modelStatusTitle">Simulated Demo Mode Active</strong>
           <div class="muted small" id="modelStatusDesc">Checking WebGPU support…</div>
         </div>
-        <span class="badge b-info" id="modelStatusBadge">SIMULATED</span>
+        <span class="badge b-info" id="modelStatusBadge">DEMO MODE</span>
+      </div>
+
+      <div class="model-progress-wrap" id="modelProgressWrap" hidden>
+        <div class="model-progress-meta">
+          <span id="modelProgressLabel">Preparing download…</span>
+          <strong id="modelProgressPct">0%</strong>
+        </div>
+        <div class="model-progress-track">
+          <div class="model-progress-bar" id="modelProgressBar" style="width:0%"></div>
+        </div>
       </div>
 
       <div class="model-source-tabs">
         <button type="button" class="model-source-btn active" data-model-src="local">
-          <strong>📁 Local .litertlm File</strong>
-          <small>100% offline · No token needed</small>
+          <strong>Local Model File (.litertlm)</strong>
+          <small>100% offline · Recommended for live demos</small>
         </button>
         <button type="button" class="model-source-btn" data-model-src="hf">
-          <strong>🤗 Hugging Face Hub</strong>
-          <small>Streams gated repo with your HF token</small>
+          <strong>Hugging Face Hub</strong>
+          <small>Download with your own HF Read token</small>
         </button>
       </div>
 
@@ -335,7 +480,7 @@
         </label>
         <div style="display:flex;flex-direction:column;gap:8px;justify-content:center;">
           <label class="row-check"><input type="checkbox" id="modelIncludeImages" /> Attach ECG &amp; scan images (Vision)</label>
-          <label class="row-check"><input type="checkbox" id="modelEnableThinking" /> Enable reasoning / thinking trace</label>
+          <label class="row-check"><input type="checkbox" id="modelEnableThinking" /> Show reasoning trace</label>
         </div>
       </div>
 
@@ -349,13 +494,16 @@
         </div>
       </details>
 
-      <div class="model-log" id="modelLog" hidden></div>
+      <details class="model-adv" id="modelLogDetails" hidden>
+        <summary>View Detailed Load Log</summary>
+        <div class="model-log" id="modelLog"></div>
+      </details>
 
       <div class="modal-foot" style="flex-wrap:wrap;gap:8px;">
-        <button type="button" class="btn btn-danger" id="unloadModelBtn" hidden>Unload &amp; Use Simulated</button>
+        <button type="button" class="btn btn-danger" id="unloadModelBtn" hidden>Unload &amp; Use Demo Mode</button>
         <div style="display:flex;gap:8px;margin-left:auto;flex-wrap:wrap;">
           <button type="button" class="btn btn-outline" data-close="modelModal">Close</button>
-          <button type="button" class="btn btn-primary" id="loadModelBtn">⚡ Load MedGemma 2 E4B</button>
+          <button type="button" class="btn btn-primary" id="loadModelBtn">Load MedGemma 2 E4B</button>
         </div>
       </div>
 
@@ -365,13 +513,29 @@
     </div>
   </div>
 
-  <!-- Floating Quick-Chat Button -->
-  <button class="chat-fab" id="chatFab" title="Ask AyuYukti AI Chat" aria-label="Open AyuYukti AI Chat">
-    <span>💬</span><span class="chat-fab-lbl">Ask AI</span>
+  <!-- Modal: Reusable In-App Confirmation Dialog -->
+  <div class="modal-backdrop" id="confirmModal" role="dialog" aria-modal="true" aria-labelledby="confirmTitle" hidden>
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <h2 id="confirmTitle">Confirm Action</h2>
+        <button type="button" class="icon-btn" data-close="confirmModal" aria-label="Cancel">×</button>
+      </div>
+      <p id="confirmMessage" style="margin:0 0 18px;font-size:14px;color:#334155;"></p>
+      <div class="modal-foot" style="justify-content:flex-end;gap:8px;">
+        <button type="button" class="btn btn-outline" id="confirmCancelBtn">Cancel</button>
+        <button type="button" class="btn btn-danger" id="confirmOkBtn">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Floating Quick-Chat Button (Desktop only; mobile has Chat in bottom nav) -->
+  <button type="button" class="chat-fab desktop-only-flex" id="chatFab" title="Ask AyuYukti AI Chat" aria-label="Open AyuYukti AI Chat">
+    <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+    <span class="chat-fab-lbl">Ask AI</span>
   </button>
 
-  <!-- Toast Stack -->
-  <div id="toastStack" class="toast-stack"></div>
+  <!-- Toast Stack (supports Undo action buttons) -->
+  <div id="toastStack" class="toast-stack" role="status" aria-live="polite"></div>
 
   <script src="./demo-data.js"></script>
   <script src="./medgemma-engine.js"></script>

@@ -62,13 +62,80 @@ function esc(v) {
   }[c]));
 }
 
-function toast(msg, type = "ok") {
+function toast(msg, type = "ok", opts = null) {
   const stack = document.getElementById("toastStack");
+  if (!stack) return;
   const el = document.createElement("div");
   el.className = `toast ${type}`;
-  el.textContent = msg;
+  const textSpan = document.createElement("span");
+  textSpan.textContent = msg;
+  el.appendChild(textSpan);
+
+  let timer = null;
+  if (opts?.undoLabel && typeof opts.onUndo === "function") {
+    const undoBtn = document.createElement("button");
+    undoBtn.type = "button";
+    undoBtn.className = "toast-undo";
+    undoBtn.textContent = opts.undoLabel;
+    undoBtn.addEventListener("click", () => {
+      if (timer) clearTimeout(timer);
+      el.remove();
+      opts.onUndo();
+    });
+    el.appendChild(undoBtn);
+  }
   stack.appendChild(el);
-  setTimeout(() => el.remove(), 3400);
+  timer = setTimeout(() => el.remove(), opts?.duration || (opts?.onUndo ? 6000 : 3400));
+}
+
+function ensureEcg(sc) {
+  if (!sc.ecg) {
+    sc.ecg = {
+      src: "./assets/demo-ecg-normal.png",
+      rhythm: "Normal Sinus Rhythm",
+      hr: 78,
+      prMs: 160,
+      qrsMs: 90,
+      qtcMs: 410,
+      stSegment: "Isoelectric",
+      axis: "Normal",
+      interpretation: "",
+    };
+  }
+  return sc.ecg;
+}
+
+function computeScenarioFingerprint(sc) {
+  const payload = {
+    vitals: sc.vitals || {},
+    labs: (sc.labs || []).map((l) => [l.name, Number(l.value)]),
+    ecg: sc.ecg ? [
+      sc.ecg.rhythm, sc.ecg.hr, sc.ecg.prMs, sc.ecg.qrsMs, sc.ecg.qtcMs,
+      sc.ecg.stSegment, sc.ecg.axis, sc.ecg.interpretation,
+    ] : null,
+    scans: (sc.scans || []).map((s) => [s.id, s.modality, s.bodyRegion, s.reportFindings || "", s.reportImpression || ""]),
+  };
+  const str = JSON.stringify(payload);
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
+function isAnalysisStale(sc) {
+  const anl = state.analyses?.[sc.id];
+  if (!anl || !anl.fingerprint) return false;
+  return anl.fingerprint !== computeScenarioFingerprint(sc);
+}
+
+function updateStaleIndicators() {
+  const stale = isAnalysisStale(activeScenario());
+  const dDot = document.getElementById("analysisStaleDot");
+  const mDot = document.getElementById("mobileAnalysisStaleDot");
+  if (dDot) dDot.hidden = !stale;
+  if (mDot) mDot.hidden = !stale;
 }
 
 // ---------- Clinical Classification Helpers ----------
@@ -150,9 +217,9 @@ function classifyEcg(ecg) {
   return { status, flags };
 }
 
-function badge(flag) {
+function badge(flag, label = null) {
   const f = (flag || "info").toLowerCase();
-  return `<span class="badge b-${esc(f)}">${esc(f.replace(/_/g, " "))}</span>`;
+  return `<span class="badge b-${esc(f)}">${esc((label || f).replace(/_/g, " "))}</span>`;
 }
 
 // ---------- PWA Setup ----------
@@ -188,6 +255,44 @@ async function triggerInstall() {
   }
 }
 
+// ---------- Drawer, Modals & Confirm Dialog ----------
+let lastFocusedEl = null;
+let confirmCallback = null;
+
+function syncBodyScrollLock() {
+  const anyModal = Boolean(document.querySelector(".modal-backdrop:not([hidden])"));
+  const drawerOpen = !document.getElementById("mobileDrawer")?.hidden;
+  document.body.classList.toggle("modal-open", anyModal || drawerOpen);
+}
+
+function openMobileDrawer() {
+  lastFocusedEl = document.activeElement;
+  document.getElementById("mobileDrawerBackdrop").hidden = false;
+  const drawer = document.getElementById("mobileDrawer");
+  drawer.hidden = false;
+  document.getElementById("openMobileMenuBtn")?.setAttribute("aria-expanded", "true");
+  syncBodyScrollLock();
+  drawer.querySelector("button")?.focus();
+}
+
+function closeMobileDrawer() {
+  const drawer = document.getElementById("mobileDrawer");
+  if (!drawer || drawer.hidden) return;
+  drawer.hidden = true;
+  document.getElementById("mobileDrawerBackdrop").hidden = true;
+  document.getElementById("openMobileMenuBtn")?.setAttribute("aria-expanded", "false");
+  syncBodyScrollLock();
+  lastFocusedEl?.focus?.();
+}
+
+function openConfirmDialog({ title, message, okLabel = "Confirm", onConfirm }) {
+  document.getElementById("confirmTitle").textContent = title || "Confirm Action";
+  document.getElementById("confirmMessage").textContent = message || "Are you sure?";
+  document.getElementById("confirmOkBtn").textContent = okLabel;
+  confirmCallback = typeof onConfirm === "function" ? onConfirm : null;
+  openModal("confirmModal");
+}
+
 // ---------- Global Bindings ----------
 function bindGlobal() {
   document.querySelectorAll("[data-tab]").forEach((btn) => {
@@ -196,16 +301,55 @@ function bindGlobal() {
   document.querySelectorAll("[data-close]").forEach((btn) => {
     btn.addEventListener("click", () => closeModal(btn.dataset.close));
   });
-  document.getElementById("mobileScenarioSelect").addEventListener("change", (e) => {
-    selectScenario(e.target.value);
+  // Backdrop click closes modal
+  document.querySelectorAll(".modal-backdrop").forEach((backdrop) => {
+    backdrop.addEventListener("click", (e) => {
+      if (e.target === backdrop) closeModal(backdrop.id);
+    });
   });
+  // Escape key closes topmost open modal or drawer
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    const openModals = [...document.querySelectorAll(".modal-backdrop:not([hidden])")];
+    if (openModals.length) {
+      closeModal(openModals[openModals.length - 1].id);
+      return;
+    }
+    if (!document.getElementById("mobileDrawer")?.hidden) {
+      closeMobileDrawer();
+    }
+  });
+
+  // Confirm modal
+  document.getElementById("confirmCancelBtn")?.addEventListener("click", () => {
+    confirmCallback = null;
+    closeModal("confirmModal");
+  });
+  document.getElementById("confirmOkBtn")?.addEventListener("click", () => {
+    const fn = confirmCallback;
+    confirmCallback = null;
+    closeModal("confirmModal");
+    if (fn) fn();
+  });
+
+  // Mobile drawer actions
+  document.getElementById("openMobileMenuBtn")?.addEventListener("click", openMobileDrawer);
+  document.getElementById("closeMobileMenuBtn")?.addEventListener("click", closeMobileDrawer);
+  document.getElementById("mobileDrawerBackdrop")?.addEventListener("click", closeMobileDrawer);
+  document.getElementById("mobileOpenModelBtn")?.addEventListener("click", () => { closeMobileDrawer(); openModelModal(); });
+  document.getElementById("mobileExportBtn")?.addEventListener("click", () => { closeMobileDrawer(); openModal("exportModal"); });
+  document.getElementById("mobileOpenTourBtn")?.addEventListener("click", () => { closeMobileDrawer(); tourIndex = 0; renderTour(); openModal("tourModal"); });
+  document.getElementById("mobileOpenArchBtn")?.addEventListener("click", () => { closeMobileDrawer(); openModal("archModal"); });
+  document.getElementById("mobileInstallBtn")?.addEventListener("click", () => { closeMobileDrawer(); triggerInstall(); });
+  document.getElementById("mobileResetDemoBtn")?.addEventListener("click", () => { closeMobileDrawer(); promptResetDemo(); });
+
   document.getElementById("heroAnalyzeBtn").addEventListener("click", () => {
     switchTab("analysis");
     runSimulatedAnalysis();
   });
-  document.getElementById("chatFab").addEventListener("click", () => switchTab("chat"));
+  document.getElementById("chatFab")?.addEventListener("click", () => switchTab("chat"));
   document.getElementById("openModelBtn").addEventListener("click", () => openModelModal());
-  document.getElementById("topbarModelBtn").addEventListener("click", () => openModelModal());
+  document.getElementById("topbarModelBtn")?.addEventListener("click", () => openModelModal());
   document.querySelectorAll("[data-model-src]").forEach((btn) => {
     btn.addEventListener("click", () => setModelSourceTab(btn.dataset.modelSrc));
   });
@@ -226,21 +370,19 @@ function bindGlobal() {
   document.getElementById("camFlipBtn").addEventListener("click", flipCamera);
   document.getElementById("camRetakeBtn").addEventListener("click", resetCameraToLive);
   document.getElementById("camAttachOnlyBtn").addEventListener("click", () => commitCapturedPhoto(false));
-  document.getElementById("camAnalyzeBtn").addEventListener("click", () => commitCapturedPhoto(true));
+  document.getElementById("camAnalyzeBtn").addEventListener("click", startExtractAndReview);
+  document.getElementById("camBackToPhotoBtn")?.addEventListener("click", backToPhotoReview);
+  document.getElementById("camSaveOnlyBtn")?.addEventListener("click", () => saveReviewedCapture(false));
+  document.getElementById("camSaveAndAnalyzeBtn")?.addEventListener("click", () => saveReviewedCapture(true));
   document.getElementById("camFileInput").addEventListener("change", handleNativeCameraFile);
-  document.getElementById("exportReportBtn").addEventListener("click", () => openModal("exportModal"));
+  document.getElementById("exportReportBtn")?.addEventListener("click", () => openModal("exportModal"));
   document.getElementById("dlHtmlBtn").addEventListener("click", () => exportReport("html"));
   document.getElementById("dlMdBtn").addEventListener("click", () => exportReport("md"));
   document.getElementById("dlJsonBtn").addEventListener("click", () => exportReport("json"));
+  document.getElementById("triggerPrintBtn")?.addEventListener("click", () => window.print());
   document.getElementById("openArchBtn").addEventListener("click", () => openModal("archModal"));
   document.getElementById("installBtn").addEventListener("click", triggerInstall);
-  document.getElementById("resetDemoBtn").addEventListener("click", () => {
-    if (!confirm("Reset all AyuYukti demo scenarios and edits to defaults?")) return;
-    localStorage.removeItem(STORAGE_KEY);
-    state = loadState();
-    renderAll();
-    toast("Demo reset to clean defaults.", "ok");
-  });
+  document.getElementById("resetDemoBtn").addEventListener("click", promptResetDemo);
 
   // Guided Tour
   document.getElementById("openTourBtn").addEventListener("click", () => { tourIndex = 0; renderTour(); openModal("tourModal"); });
@@ -264,6 +406,20 @@ function bindGlobal() {
   });
 }
 
+function promptResetDemo() {
+  openConfirmDialog({
+    title: "Reset Demo Data",
+    message: "Reset all AyuYukti demo patients, edits, captured photos, AI summaries, and chats back to clean defaults?",
+    okLabel: "Reset Everything",
+    onConfirm: () => {
+      localStorage.removeItem(STORAGE_KEY);
+      state = loadState();
+      renderAll();
+      toast("Demo reset to clean defaults.", "ok");
+    },
+  });
+}
+
 function setModelSourceTab(src) {
   modelSourceMode = src === "hf" ? "hf" : "local";
   document.querySelectorAll("[data-model-src]").forEach((btn) => {
@@ -273,17 +429,45 @@ function setModelSourceTab(src) {
   document.getElementById("modelPaneHf").hidden = modelSourceMode !== "hf";
 }
 
+function updateModelProgressFromMessage(msg) {
+  const wrap = document.getElementById("modelProgressWrap");
+  const label = document.getElementById("modelProgressLabel");
+  const pctEl = document.getElementById("modelProgressPct");
+  const bar = document.getElementById("modelProgressBar");
+  if (!wrap || !label || !pctEl || !bar) return;
+  const text = String(msg || "");
+  const m = text.match(/(\d{1,3})%/);
+  if (m) {
+    const pct = Math.max(0, Math.min(100, Number(m[1])));
+    wrap.hidden = false;
+    label.textContent = text;
+    pctEl.textContent = `${pct}%`;
+    bar.style.width = `${pct}%`;
+  } else if (/ready for on-device|loaded on webgpu/i.test(text)) {
+    wrap.hidden = false;
+    label.textContent = "Model loaded and ready";
+    pctEl.textContent = "100%";
+    bar.style.width = "100%";
+  } else if (/starting|loading|initializing|downloading/i.test(text)) {
+    wrap.hidden = false;
+    label.textContent = text;
+    if (bar.style.width === "0%") pctEl.textContent = "…";
+  }
+}
+
 function appendModelLog(msg) {
   const ts = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
   const safeMsg = String(msg ?? "").replace(/hf_[A-Za-z0-9_]{8,}/g, "hf_[REDACTED]");
   modelLoadLog.push(`[${ts}] ${safeMsg}`);
   if (modelLoadLog.length > 30) modelLoadLog.shift();
+  const details = document.getElementById("modelLogDetails");
+  if (details) details.hidden = false;
   const el = document.getElementById("modelLog");
   if (el) {
-    el.hidden = false;
     el.textContent = modelLoadLog.join("\n");
     el.scrollTop = el.scrollHeight;
   }
+  updateModelProgressFromMessage(safeMsg);
 }
 
 async function openModelModal() {
@@ -379,49 +563,62 @@ function renderMedGemmaStatus(snap) {
     }
   }
 
-  // Sidebar edge card
-  const edgeCard = document.getElementById("edgeCard");
-  const edgeDot = document.getElementById("edgeDot");
-  const edgeTitle = document.getElementById("edgeTitle");
-  const edgeSub = document.getElementById("edgeSub");
-  const openModelBtn = document.getElementById("openModelBtn");
-  if (edgeCard && edgeDot && edgeTitle && edgeSub && openModelBtn) {
-    edgeCard.classList.toggle("live", isReady);
-    edgeCard.classList.toggle("loading", isLoading);
-    edgeDot.className = `pulse-dot ${isReady ? "" : isLoading ? "amber" : isError ? "red" : "slate"}`;
+  // Sync both desktop sidebar and mobile drawer edge cards
+  [
+    ["edgeCard", "edgeDot", "edgeTitle", "edgeSub", "openModelBtn"],
+    ["mobileEdgeCard", "mobileEdgeDot", "mobileEdgeTitle", "mobileEdgeSub", "mobileOpenModelBtn"],
+  ].forEach(([cardId, dotId, titleId, subId, btnId]) => {
+    const card = document.getElementById(cardId);
+    const dot = document.getElementById(dotId);
+    const title = document.getElementById(titleId);
+    const sub = document.getElementById(subId);
+    const btn = document.getElementById(btnId);
+    if (!card || !dot || !title || !sub || !btn) return;
+    card.classList.toggle("live", isReady);
+    card.classList.toggle("loading", isLoading);
+    dot.className = `pulse-dot ${isReady ? "" : isLoading ? "amber" : isError ? "red" : "slate"}`;
     if (isReady) {
-      edgeTitle.textContent = "Live MedGemma 2 E4B";
-      edgeSub.innerHTML = `Running on-device via <strong>WebGPU</strong> (<code>${snap.maxNumTokens}</code> ctx${snap.includeImages ? " · Vision" : ""}${snap.enableThinking ? " · Thinking" : ""}).`;
-      openModelBtn.textContent = "⚙ Manage MedGemma (Live)";
+      title.textContent = "Live MedGemma 2 E4B";
+      sub.innerHTML = `Running on-device via <strong>WebGPU</strong> (${snap.maxNumTokens} ctx${snap.includeImages ? " · Vision" : ""}${snap.enableThinking ? " · Reasoning" : ""}).`;
+      btn.textContent = "Manage MedGemma (Live)";
     } else if (isLoading) {
-      edgeTitle.textContent = "Loading MedGemma…";
-      edgeSub.textContent = snap.statusMessage || "Initializing LiteRT-LM WebGPU runtime…";
-      openModelBtn.textContent = "View Loading Status";
+      title.textContent = "Loading MedGemma…";
+      sub.textContent = snap.statusMessage || "Initializing WebGPU runtime…";
+      btn.textContent = "View Loading Progress";
     } else if (isError) {
-      edgeTitle.textContent = "MedGemma Load Error";
-      edgeSub.textContent = "Fallback simulated mode active. Click to inspect error or retry.";
-      openModelBtn.textContent = "⚙ Retry MedGemma Setup";
+      title.textContent = "MedGemma Load Error";
+      sub.textContent = "Demo mode active as fallback. Tap to inspect error or retry.";
+      btn.textContent = "Retry MedGemma Setup";
     } else {
-      edgeTitle.textContent = "On-Device Synthesis";
-      edgeSub.innerHTML = `Unites <strong>Kiosk Vitals + Blood + ECG + X-Ray / US / CT / MRI &amp; Reports</strong> locally via <code>LiteRT-LM</code> (~4–5 GB RAM).`;
-      openModelBtn.textContent = "⚙ Configure MedGemma (WebGPU)";
+      title.textContent = "Instant Demo Mode";
+      sub.innerHTML = `Unites vitals, labs, ECG &amp; scans immediately. Optional live <strong>MedGemma 2 E4B</strong> (~4–5 GB RAM).`;
+      btn.textContent = "Configure MedGemma";
     }
-  }
+  });
 
-  // Topbar compact button
+  // Topbar compact button & mobile menu status dot
   const topDot = document.getElementById("topbarModelDot");
   const topLbl = document.getElementById("topbarModelLabel");
+  const menuDot = document.getElementById("menuStatusDot");
+  const statusClass = isReady ? "ready" : isLoading ? "loading" : isError ? "error" : "";
   if (topDot && topLbl) {
-    topDot.className = `model-btn-dot ${isReady ? "ready" : isLoading ? "loading" : isError ? "error" : ""}`;
-    topLbl.textContent = isReady ? "MedGemma Live" : isLoading ? "Loading…" : "MedGemma";
+    topDot.className = `model-btn-dot ${statusClass}`;
+    topLbl.textContent = isReady ? "MedGemma Live" : isLoading ? "Loading…" : "Demo Mode";
+  }
+  if (menuDot) menuDot.className = `menu-status-dot ${statusClass}`;
+
+  // Progress bar visibility
+  const progWrap = document.getElementById("modelProgressWrap");
+  if (progWrap && !isLoading && !isReady && !isError) {
+    progWrap.hidden = true;
   }
 
   // Camera modal callout
   const camCallout = document.getElementById("camInfoCallout");
   if (camCallout) {
     camCallout.innerHTML = isReady
-      ? `<strong>Live MedGemma 2 E4B Vision Active:</strong> Captured photos stay 100% on your device and will be analyzed directly by on-device MedGemma when you tap <strong>Extract &amp; Analyze</strong>.`
-      : `<strong>How this works:</strong> All photos stay 100% on your device. In simulated demo mode, capture extraction uses sample readings. Load <strong>MedGemma 2 E4B (WebGPU)</strong> from the header or sidebar to run real on-device vision analysis on captured monitor screens, lab reports, ECG traces, and radiology films.`;
+      ? `<strong>Live MedGemma 2 E4B Vision Active:</strong> Captured photos stay 100% on your device. Tap <strong>Extract &amp; Review</strong> to inspect extracted readings before saving.`
+      : `<strong>How this works:</strong> All photos stay 100% on your device. In simulated demo mode, extraction uses sample readings so you can test the review workflow. Load <strong>MedGemma 2 E4B (WebGPU)</strong> for live on-device vision analysis.`;
   }
 
   // Model modal banner & buttons
@@ -440,7 +637,7 @@ function renderMedGemmaStatus(snap) {
       statusBadge.className = "badge b-live";
       statusBadge.textContent = "LIVE WEBGPU";
       unloadBtn.hidden = false;
-      loadBtn.textContent = "↻ Reload Model";
+      loadBtn.textContent = "Reload Model";
     } else if (isLoading) {
       title.textContent = "Initializing MedGemma 2 E4B…";
       desc.textContent = snap.statusMessage;
@@ -455,9 +652,9 @@ function renderMedGemmaStatus(snap) {
       statusBadge.textContent = "ERROR";
       unloadBtn.hidden = true;
       loadBtn.disabled = false;
-      loadBtn.textContent = "⚡ Retry Load";
+      loadBtn.textContent = "Retry Load";
     } else {
-      title.textContent = "Simulated Mode Active";
+      title.textContent = "Simulated Demo Mode Active";
       if (snap.webgpu?.checked) {
         desc.textContent = snap.webgpu.supported
           ? `WebGPU detected (${snap.webgpu.adapterName}). Choose a local .litertlm file or Hugging Face token to enable live inference.`
@@ -466,10 +663,10 @@ function renderMedGemmaStatus(snap) {
         desc.textContent = "Choose a local .litertlm file or Hugging Face token to enable live on-device inference.";
       }
       statusBadge.className = "badge b-info";
-      statusBadge.textContent = "SIMULATED";
+      statusBadge.textContent = "DEMO MODE";
       unloadBtn.hidden = true;
       loadBtn.disabled = false;
-      loadBtn.textContent = "⚡ Load MedGemma 2 E4B";
+      loadBtn.textContent = "Load MedGemma 2 E4B";
     }
   }
 }
@@ -480,17 +677,35 @@ function setupMedGemmaUI() {
   renderMedGemmaStatus(mgSnapshot());
 }
 
-function openModal(id) { document.getElementById(id).hidden = false; }
+function openModal(id) {
+  const modal = document.getElementById(id);
+  if (!modal) return;
+  if (modal.hidden) lastFocusedEl = document.activeElement;
+  modal.hidden = false;
+  syncBodyScrollLock();
+  const focusTarget = modal.querySelector("button:not([hidden]):not([disabled]), input:not([hidden]), select:not([hidden]), textarea:not([hidden])");
+  setTimeout(() => focusTarget?.focus?.(), 0);
+}
+
 function closeModal(id) {
-  document.getElementById(id).hidden = true;
+  const modal = document.getElementById(id);
+  if (!modal) return;
+  modal.hidden = true;
   if (id === "cameraModal") stopCameraStream();
+  syncBodyScrollLock();
+  lastFocusedEl?.focus?.();
 }
 
 function switchTab(tab) {
   state.activeTab = tab;
   saveState();
-  document.querySelectorAll("[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+  document.querySelectorAll("[data-tab]").forEach((b) => {
+    const active = b.dataset.tab === tab;
+    b.classList.toggle("active", active);
+    if (b.getAttribute("role") === "tab") b.setAttribute("aria-selected", String(active));
+  });
   renderView();
+  updateStaleIndicators();
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
@@ -517,14 +732,18 @@ function renderTour() {
 function renderAll() {
   renderScenarioList();
   renderHeader();
-  document.querySelectorAll("[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === state.activeTab));
+  document.querySelectorAll("[data-tab]").forEach((b) => {
+    const active = b.dataset.tab === state.activeTab;
+    b.classList.toggle("active", active);
+    if (b.getAttribute("role") === "tab") b.setAttribute("aria-selected", String(active));
+  });
   renderView();
+  updateStaleIndicators();
 }
 
-function renderScenarioList() {
-  const list = document.getElementById("scenarioList");
-  list.innerHTML = state.scenarios.map((sc) => `
-    <button class="scenario-item ${sc.id === state.activeId ? "active" : ""}" data-sc="${esc(sc.id)}">
+function renderScenarioButtonsMarkup() {
+  return state.scenarios.map((sc) => `
+    <button type="button" class="scenario-item ${sc.id === state.activeId ? "active" : ""}" data-sc="${esc(sc.id)}">
       <div class="sc-top">
         <span class="sc-name">${esc(sc.patient.full_name)}</span>
         <span class="badge ${esc(sc.badgeClass)}">${esc(sc.badge)}</span>
@@ -533,10 +752,23 @@ function renderScenarioList() {
       <div class="sc-tags">${sc.tags.map((t) => `<span class="sc-tag">${esc(t)}</span>`).join("")}</div>
     </button>
   `).join("");
-  list.querySelectorAll("[data-sc]").forEach((b) => b.addEventListener("click", () => selectScenario(b.dataset.sc)));
+}
 
-  const mobSel = document.getElementById("mobileScenarioSelect");
-  mobSel.innerHTML = state.scenarios.map((sc) => `<option value="${esc(sc.id)}" ${sc.id === state.activeId ? "selected" : ""}>${esc(sc.patient.full_name)} — ${esc(sc.shortLabel)}</option>`).join("");
+function renderScenarioList() {
+  const markup = renderScenarioButtonsMarkup();
+  const list = document.getElementById("scenarioList");
+  if (list) {
+    list.innerHTML = markup;
+    list.querySelectorAll("[data-sc]").forEach((b) => b.addEventListener("click", () => selectScenario(b.dataset.sc)));
+  }
+  const mobList = document.getElementById("mobileScenarioList");
+  if (mobList) {
+    mobList.innerHTML = markup;
+    mobList.querySelectorAll("[data-sc]").forEach((b) => b.addEventListener("click", () => {
+      closeMobileDrawer();
+      selectScenario(b.dataset.sc);
+    }));
+  }
 }
 
 function renderHeader() {
@@ -564,71 +796,127 @@ function renderView() {
   else if (state.activeTab === "analysis") { box.innerHTML = renderAnalysis(); bindAnalysis(); }
   else if (state.activeTab === "chat") { box.innerHTML = renderChat(); bindChat(); }
   else if (state.activeTab === "timeline") { box.innerHTML = renderTimeline(); }
+  updateStaleIndicators();
 }
 
-// ---------- Tab 1: Kiosk Vitals ----------
+// ---------- Tab 1: Kiosk Vitals & Unified Patient Summary ----------
+function buildOverviewFlagChips(sc) {
+  const v = sc.vitals;
+  const d = deriveVitals(v);
+  const labs = sc.labs.map(classifyLab);
+  const abnormalLabs = labs.filter((l) => !["normal", "unknown"].includes(l.flag));
+  const ecgC = classifyEcg(sc.ecg);
+  const chips = [];
+
+  if (d.flags.bp === "critical") chips.push({ cls: "crit", tab: "overview", text: `Critical BP ${v.bp_systolic}/${v.bp_diastolic}` });
+  else if (d.flags.bp === "high") chips.push({ cls: "warn", tab: "overview", text: `High BP ${v.bp_systolic}/${v.bp_diastolic}` });
+
+  if (v.spo2 != null && v.spo2 < 95) {
+    chips.push({ cls: v.spo2 < 90 ? "crit" : "warn", tab: "overview", text: `Low SpO₂ ${v.spo2}%` });
+  }
+  if (ecgC.status === "critical") {
+    chips.push({ cls: "crit", tab: "ecg", text: `ECG: ${ecgC.flags.slice(0, 2).join(", ")}` });
+  } else if (ecgC.status === "warning") {
+    chips.push({ cls: "warn", tab: "ecg", text: `ECG: ${ecgC.flags.join(", ")}` });
+  }
+
+  const critLabs = abnormalLabs.filter((l) => l.flag.includes("critical") || l.name === "Troponin I" || l.name === "Potassium" || l.name === "eGFR");
+  critLabs.slice(0, 3).forEach((l) => {
+    chips.push({ cls: l.flag.includes("critical") ? "crit" : "warn", tab: "labs", text: `${l.name}: ${l.value} ${l.unit}` });
+  });
+  if (abnormalLabs.length > critLabs.length) {
+    const rest = abnormalLabs.length - critLabs.length;
+    chips.push({ cls: "warn", tab: "labs", text: `+${rest} more flagged lab${rest === 1 ? "" : "s"}` });
+  }
+
+  const flaggedScans = sc.scans.filter((s) => s.reportStatus === "high" || s.reportStatus === "warning");
+  if (flaggedScans.length) {
+    chips.push({
+      cls: flaggedScans.some((s) => s.reportStatus === "high") ? "crit" : "warn",
+      tab: "imaging",
+      text: `${flaggedScans.length} scan report${flaggedScans.length === 1 ? "" : "s"} need review`,
+    });
+  }
+
+  if (!chips.length) chips.push({ cls: "ok", tab: "analysis", text: "All baseline vitals & markers in range" });
+  return { chips, hasUrgent: chips.some((c) => c.cls === "crit") };
+}
+
 function renderOverview() {
   const sc = activeScenario();
   const v = sc.vitals;
   const d = deriveVitals(v);
   const flaggedLabs = sc.labs.map(classifyLab).filter((l) => !["normal", "unknown"].includes(l.flag)).length;
   const ecgC = classifyEcg(sc.ecg);
+  const { chips, hasUrgent } = buildOverviewFlagChips(sc);
+  const hasAnalysis = Boolean(state.analyses?.[sc.id]);
+  const stale = isAnalysisStale(sc);
 
   return `
     <div class="hero-banner">
       <div>
-        <h2>AyuYukti · Unified Health View — ${esc(sc.shortLabel)}</h2>
-        <p>${esc(sc.chiefComplaint)}. Brings together <strong>Kiosk Vitals</strong>, <strong>Blood Report</strong>, <strong>ECG</strong>, and <strong>X-Ray / US / CT / MRI images &amp; reports</strong> into one clear clinical picture.</p>
+        <h2>${esc(sc.shortLabel)}</h2>
+        <p>${esc(sc.chiefComplaint)}. Click any card or priority flag below to jump straight to that evidence.</p>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button class="btn btn-light" id="bannerTourBtn">★ Guided Tour</button>
-        <button class="btn btn-primary" style="background:#0b1220;" id="bannerAnalyzeBtn">✦ Run AyuYukti AI</button>
+        <button type="button" class="btn btn-light" id="bannerTourBtn">Guided Tour</button>
+        <button type="button" class="btn btn-primary" style="background:#0b1220;" id="bannerChatBtn">${hasAnalysis && !stale ? "View AI Summary" : "Ask AI Chat"}</button>
+      </div>
+    </div>
+
+    <div class="flags-strip ${hasUrgent ? "urgent" : ""}">
+      <div class="flags-strip-head">
+        <strong>${hasUrgent ? "Priority Findings Requiring Attention" : "At-a-Glance Findings"}</strong>
+        <button type="button" class="btn btn-outline btn-sm" data-jump="analysis">${hasAnalysis ? (stale ? "Refresh AI Summary →" : "Open AI Summary →") : "Run AI Synthesis →"}</button>
+      </div>
+      <div class="flag-chips">
+        ${chips.map((c) => `<button type="button" class="flag-chip ${c.cls}" data-jump="${c.tab}">${esc(c.text)} →</button>`).join("")}
       </div>
     </div>
 
     <div class="kpi-grid">
-      <div class="kpi">
-        <div class="kpi-lbl">Blood Pressure</div>
+      <button type="button" class="kpi kpi-btn" data-jump="timeline">
+        <div class="kpi-top"><span class="kpi-lbl">Blood Pressure</span><span class="kpi-jump">Trends →</span></div>
         <div class="kpi-val">${v.bp_systolic ?? "—"} / ${v.bp_diastolic ?? "—"}</div>
         <div class="kpi-sub">${d.map ? `MAP ${d.map}` : ""} ${badge(d.flags.bp || "normal")}</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-lbl">Heart Rate</div>
+      </button>
+      <button type="button" class="kpi kpi-btn" data-jump="ecg">
+        <div class="kpi-top"><span class="kpi-lbl">Heart Rate</span><span class="kpi-jump">ECG →</span></div>
         <div class="kpi-val">${v.heart_rate ?? "—"} <small style="font-size:12px;">bpm</small></div>
         <div class="kpi-sub">${badge(d.flags.hr || "normal")}</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-lbl">Oxygen (SpO₂)</div>
+      </button>
+      <button type="button" class="kpi kpi-btn" data-jump="timeline">
+        <div class="kpi-top"><span class="kpi-lbl">Oxygen (SpO₂)</span><span class="kpi-jump">Trends →</span></div>
         <div class="kpi-val">${v.spo2 ?? "—"}<small style="font-size:12px;">%</small></div>
-        <div class="kpi-sub">${badge(d.flags.spo2 || "normal")}</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-lbl">BMI</div>
+        <div class="kpi-sub">${badge(d.flags.spo2 || "normal", v.spo2 != null && v.spo2 >= 90 && v.spo2 < 95 ? "low" : null)}</div>
+      </button>
+      <button type="button" class="kpi kpi-btn" data-jump="timeline">
+        <div class="kpi-top"><span class="kpi-lbl">BMI</span><span class="kpi-jump">Trends →</span></div>
         <div class="kpi-val">${d.bmi ?? "—"}</div>
         <div class="kpi-sub">${esc(d.bmiCat)} ${badge(d.flags.bmi || "normal")}</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-lbl">Blood Report</div>
+      </button>
+      <button type="button" class="kpi kpi-btn" data-jump="labs">
+        <div class="kpi-top"><span class="kpi-lbl">Blood Report</span><span class="kpi-jump">Open →</span></div>
         <div class="kpi-val">${flaggedLabs} <small style="font-size:13px;color:var(--muted);">/ ${sc.labs.length}</small></div>
         <div class="kpi-sub">Flagged markers</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-lbl">ECG Status</div>
+      </button>
+      <button type="button" class="kpi kpi-btn" data-jump="ecg">
+        <div class="kpi-top"><span class="kpi-lbl">ECG Status</span><span class="kpi-jump">Open →</span></div>
         <div class="kpi-val" style="font-size:16px;">${sc.ecg ? `${sc.ecg.hr} bpm` : "—"}</div>
         <div class="kpi-sub">${badge(ecgC.status)}</div>
-      </div>
-      <div class="kpi">
-        <div class="kpi-lbl">Radiology &amp; Reports</div>
+      </button>
+      <button type="button" class="kpi kpi-btn" data-jump="imaging">
+        <div class="kpi-top"><span class="kpi-lbl">Radiology</span><span class="kpi-jump">Open →</span></div>
         <div class="kpi-val">${sc.scans.length}</div>
         <div class="kpi-sub">${esc(sc.scans.map((s) => s.modality).join(" · ") || "None")}</div>
-      </div>
+      </button>
     </div>
 
     <div class="card">
       <div class="card-head">
-        <h2>Kiosk Vital Parameters (Live Editable)</h2>
+        <h2>Kiosk Vital Parameters (Editable)</h2>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-          <button type="button" class="btn btn-outline btn-sm" id="snapVitalsBtn">📷 Photo Vital Monitor</button>
+          <button type="button" class="btn btn-outline btn-sm" id="snapVitalsBtn">Photo Vital Monitor</button>
           <span class="muted small">Simulated stream from health kiosk sensors</span>
         </div>
       </div>
@@ -653,8 +941,15 @@ function renderOverview() {
 
 function bindOverview() {
   document.getElementById("bannerTourBtn").addEventListener("click", () => { tourIndex = 0; renderTour(); openModal("tourModal"); });
-  document.getElementById("bannerAnalyzeBtn").addEventListener("click", () => { switchTab("analysis"); runSimulatedAnalysis(); });
+  document.getElementById("bannerChatBtn").addEventListener("click", () => {
+    const sc = activeScenario();
+    if (state.analyses?.[sc.id] && !isAnalysisStale(sc)) switchTab("analysis");
+    else switchTab("chat");
+  });
   document.getElementById("snapVitalsBtn").addEventListener("click", () => openCameraModal("vitals_monitor"));
+  document.querySelectorAll("[data-jump]").forEach((el) => {
+    el.addEventListener("click", () => switchTab(el.dataset.jump));
+  });
   bindCapturedThumbs();
   document.getElementById("vitalsEditForm").addEventListener("submit", (e) => {
     e.preventDefault();
@@ -759,9 +1054,21 @@ function bindLabs() {
   });
   document.querySelectorAll("[data-rm-lab]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      activeScenario().labs.splice(Number(btn.dataset.rmLab), 1);
+      const sc = activeScenario();
+      const idx = Number(btn.dataset.rmLab);
+      const removed = sc.labs.splice(idx, 1)[0];
       saveState();
       renderView();
+      if (removed) {
+        toast(`Removed ${removed.name}.`, "ok", {
+          undoLabel: "Undo",
+          onUndo: () => {
+            sc.labs.splice(Math.min(idx, sc.labs.length), 0, removed);
+            saveState();
+            renderView();
+          },
+        });
+      }
     });
   });
 }
@@ -867,7 +1174,7 @@ function bindEcg() {
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
-      activeScenario().ecg.src = reader.result;
+      ensureEcg(activeScenario()).src = reader.result;
       saveState();
       renderView();
       toast("ECG image loaded locally.", "ok");
@@ -878,7 +1185,7 @@ function bindEcg() {
   document.getElementById("ecgForm").addEventListener("submit", (e) => {
     e.preventDefault();
     const f = e.target;
-    const ecg = activeScenario().ecg;
+    const ecg = ensureEcg(activeScenario());
     ecg.rhythm = f.rhythm.value.trim();
     ecg.hr = Number(f.hr.value);
     ecg.prMs = Number(f.prMs.value);
@@ -956,7 +1263,10 @@ function renderImaging() {
     <div class="card">
       <div class="card-head">
         <h2>Attached Radiology Studies &amp; Reports (${sc.scans.length})</h2>
-        <span class="muted small">Edits to report text auto-save</span>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span class="autosave-pill" id="radAutosavePill">Saved</span>
+          <span class="muted small">Edits auto-save as you type</span>
+        </div>
       </div>
       <div class="scan-grid">${cards}</div>
     </div>
@@ -964,6 +1274,23 @@ function renderImaging() {
 }
 
 function bindImaging() {
+  let saveTimer = null;
+  const flashSaved = () => {
+    const pill = document.getElementById("radAutosavePill");
+    if (!pill) return;
+    pill.classList.add("show");
+    clearTimeout(flashSaved._t);
+    flashSaved._t = setTimeout(() => pill.classList.remove("show"), 1600);
+  };
+  const scheduleSave = () => {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      saveState();
+      updateStaleIndicators();
+      flashSaved();
+    }, 350);
+  };
+
   document.getElementById("snapRadImgBtn").addEventListener("click", () => openCameraModal("radiology_image"));
   document.getElementById("snapRadRepBtn").addEventListener("click", () => openCameraModal("radiology_report"));
   document.getElementById("scanUploadForm").addEventListener("submit", (e) => {
@@ -991,17 +1318,15 @@ function bindImaging() {
   });
 
   document.querySelectorAll("[data-rep-findings]").forEach((ta) => {
-    ta.addEventListener("change", () => {
+    ta.addEventListener("input", () => {
       activeScenario().scans[Number(ta.dataset.repFindings)].reportFindings = ta.value;
-      saveState();
-      toast("Findings saved.", "ok");
+      scheduleSave();
     });
   });
   document.querySelectorAll("[data-rep-impression]").forEach((ta) => {
-    ta.addEventListener("change", () => {
+    ta.addEventListener("input", () => {
       activeScenario().scans[Number(ta.dataset.repImpression)].reportImpression = ta.value;
-      saveState();
-      toast("Impression saved.", "ok");
+      scheduleSave();
     });
   });
 
@@ -1011,9 +1336,19 @@ function bindImaging() {
   document.querySelectorAll("[data-del-scan]").forEach((el) => {
     el.addEventListener("click", () => {
       const sc = activeScenario();
-      sc.scans = sc.scans.filter((s) => s.id !== el.dataset.delScan);
+      const idx = sc.scans.findIndex((s) => s.id === el.dataset.delScan);
+      if (idx === -1) return;
+      const removed = sc.scans.splice(idx, 1)[0];
       saveState();
       renderView();
+      toast(`Removed ${removed.modality} (${removed.bodyRegion}).`, "ok", {
+        undoLabel: "Undo",
+        onUndo: () => {
+          sc.scans.splice(Math.min(idx, sc.scans.length), 0, removed);
+          saveState();
+          renderView();
+        },
+      });
     });
   });
 }
@@ -1049,8 +1384,14 @@ function applyViewer() {
   document.getElementById("vContrastLbl").textContent = `${c}%`;
   document.getElementById("vZoomLbl").textContent = `${z}%`;
   const img = document.getElementById("viewerImg");
+  const wrap = document.getElementById("viewerImgWrap");
   img.style.filter = `brightness(${b}%) contrast(${c}%) invert(${inv}%)`;
-  img.style.transform = `scale(${z / 100})`;
+  if (wrap) {
+    wrap.style.transform = `scale(${z / 100})`;
+    wrap.style.margin = z > 100 ? `${Math.round((z - 100) * 1.4)}px ${Math.round((z - 100) * 1.8)}px` : "0";
+  } else {
+    img.style.transform = `scale(${z / 100})`;
+  }
   const roi = document.getElementById("viewerOverlay");
   if (annot && activeViewerRoi) {
     roi.hidden = false;
@@ -1210,7 +1551,14 @@ function renderAnalysis() {
   if (anl && !isStreaming) {
     const anlIsLive = anl.mode === "medgemma-webgpu";
     const benchStr = anl.benchmark?.decodeTokPerSec ? ` · ${anl.benchmark.decodeTokPerSec} tok/s` : "";
+    const stale = isAnalysisStale(sc);
     bodyHtml = `
+      ${stale ? `
+        <div class="stale-banner">
+          <span><strong>Patient data changed</strong> since this summary was generated. Re-run synthesis to include the latest edits.</span>
+          <button type="button" class="btn btn-primary btn-sm" id="rerunStaleBtn">Refresh Synthesis</button>
+        </div>
+      ` : ""}
       <div class="card">
         <div class="card-head">
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
@@ -1275,9 +1623,9 @@ function renderAnalysis() {
         ` : ""}
 
         <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn btn-outline btn-sm" id="runSimBtn">↻ Re-run ${isLive ? "with Live MedGemma" : "Synthesis"}</button>
-          <button class="btn btn-outline btn-sm" id="openModelFromAnlBtn">⚙ ${isLive ? "Manage MedGemma" : "Load Live MedGemma"}</button>
-          <button class="btn btn-primary btn-sm" id="openExportFromAnl">⬇ Export AyuYukti Report</button>
+          <button type="button" class="btn btn-outline btn-sm" id="runSimBtn">Re-run ${isLive ? "with Live MedGemma" : "Synthesis"}</button>
+          <button type="button" class="btn btn-outline btn-sm" id="openModelFromAnlBtn">${isLive ? "Manage MedGemma" : "Load Live MedGemma"}</button>
+          <button type="button" class="btn btn-primary btn-sm" id="openExportFromAnl">Export AyuYukti Report</button>
         </div>
       </div>
     `;
@@ -1288,6 +1636,7 @@ function renderAnalysis() {
 
 function bindAnalysis() {
   document.getElementById("runSimBtn")?.addEventListener("click", runSimulatedAnalysis);
+  document.getElementById("rerunStaleBtn")?.addEventListener("click", runSimulatedAnalysis);
   document.getElementById("openExportFromAnl")?.addEventListener("click", () => openModal("exportModal"));
   document.getElementById("openModelFromAnlBtn")?.addEventListener("click", () => openModelModal());
   document.getElementById("stopAnalysisBtn")?.addEventListener("click", () => {
@@ -1338,7 +1687,7 @@ async function runSimulatedAnalysis() {
         },
       });
       streamLog[1].done = true;
-      state.analyses[sc.id] = result;
+      state.analyses[sc.id] = { ...result, fingerprint: computeScenarioFingerprint(sc) };
       toast("Live MedGemma 2 E4B synthesis complete!", "ok");
     } catch (err) {
       streamLog[1].done = true;
@@ -1347,6 +1696,7 @@ async function runSimulatedAnalysis() {
         ...buildDemoAnalysis(sc),
         mode: "simulated",
         modelLabel: "Simulated MedGemma (Fallback)",
+        fingerprint: computeScenarioFingerprint(sc),
       };
     } finally {
       isStreaming = false;
@@ -1378,6 +1728,7 @@ async function runSimulatedAnalysis() {
     ...buildDemoAnalysis(sc),
     mode: "simulated",
     modelLabel: "Simulated MedGemma",
+    fingerprint: computeScenarioFingerprint(sc),
   };
   isStreaming = false;
   saveState();
@@ -1386,11 +1737,12 @@ async function runSimulatedAnalysis() {
 }
 
 // ---------- Tab 6: Timeline SVG Charts ----------
-function svgLine(title, pts, unit, refHigh, color = "#0f766e") {
+function svgLine(title, pts, unit, refLow, refHigh, color = "#0f766e") {
   if (!pts.length) return "";
-  const W = 360, H = 155, pL = 40, pR = 16, pT = 18, pB = 28;
+  const W = 380, H = 165, pL = 28, pR = 58, pT = 18, pB = 30;
   const vals = pts.map((p) => p.val);
   if (refHigh != null) vals.push(refHigh);
+  if (refLow != null) vals.push(refLow);
   let lo = Math.min(...vals), hi = Math.max(...vals);
   if (lo === hi) { lo -= 1; hi += 1; }
   const pad = (hi - lo) * 0.16;
@@ -1398,50 +1750,99 @@ function svgLine(title, pts, unit, refHigh, color = "#0f766e") {
   const x = (i) => pts.length === 1 ? (W - pL - pR) / 2 + pL : pL + (i / (pts.length - 1)) * (W - pL - pR);
   const y = (v) => pT + (1 - (v - lo) / (hi - lo)) * (H - pT - pB);
   const path = pts.map((p, i) => `${i === 0 ? "M" : "L"}${x(i).toFixed(1)},${y(p.val).toFixed(1)}`).join(" ");
-  const ref = refHigh != null ? `<line x1="${pL}" y1="${y(refHigh).toFixed(1)}" x2="${W - pR}" y2="${y(refHigh).toFixed(1)}" stroke="#dc2626" stroke-dasharray="4 3" stroke-width="1"/><text x="${W - pR}" y="${y(refHigh) - 3}" text-anchor="end" font-size="9" fill="#dc2626">Limit ${refHigh}</text>` : "";
-  const dots = pts.map((p, i) => `
-    <circle cx="${x(i).toFixed(1)}" cy="${y(p.val).toFixed(1)}" r="4.5" fill="${color}" stroke="#fff" stroke-width="1.5"/>
-    <text x="${x(i).toFixed(1)}" y="${y(p.val) - 8}" text-anchor="middle" font-size="10" font-weight="700" fill="#0f172a">${p.val}</text>
-    <text x="${x(i).toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="9.5" fill="#64748b">${esc(p.date.slice(5))}</text>
-  `).join("");
+
+  let band = "";
+  if (refLow != null && refHigh != null) {
+    const yTop = y(refHigh);
+    const yBot = y(refLow);
+    band = `<rect x="${pL}" y="${yTop.toFixed(1)}" width="${W - pL - pR}" height="${Math.max(0, yBot - yTop).toFixed(1)}" fill="rgba(22, 163, 74, 0.08)" />`;
+  }
+  const hiLine = refHigh != null ? `<line x1="${pL}" y1="${y(refHigh).toFixed(1)}" x2="${W - pR}" y2="${y(refHigh).toFixed(1)}" stroke="#dc2626" stroke-dasharray="4 3" stroke-width="1"/><text x="${W - pR + 4}" y="${(y(refHigh) + 3).toFixed(1)}" text-anchor="start" font-size="9" font-weight="600" fill="#dc2626">High ${refHigh}</text>` : "";
+  const loLine = refLow != null ? `<line x1="${pL}" y1="${y(refLow).toFixed(1)}" x2="${W - pR}" y2="${y(refLow).toFixed(1)}" stroke="#d97706" stroke-dasharray="4 3" stroke-width="1"/><text x="${W - pR + 4}" y="${(y(refLow) + 3).toFixed(1)}" text-anchor="start" font-size="9" font-weight="600" fill="#b45309">Low ${refLow}</text>` : "";
+  const dots = pts.map((p, i) => {
+    const outOfRange = (refHigh != null && p.val > refHigh) || (refLow != null && p.val < refLow);
+    const dotFill = outOfRange ? "#dc2626" : color;
+    return `
+      <circle class="chart-pt" cx="${x(i).toFixed(1)}" cy="${y(p.val).toFixed(1)}" r="4.5" fill="${dotFill}" stroke="#fff" stroke-width="1.5">
+        <title>${esc(title)}: ${p.val} ${esc(unit)} on ${esc(p.date)}</title>
+      </circle>
+      <text x="${x(i).toFixed(1)}" y="${y(p.val) - 8}" text-anchor="middle" font-size="10" font-weight="700" fill="${outOfRange ? "#991b1b" : "#0f172a"}">${p.val}</text>
+      <text x="${x(i).toFixed(1)}" y="${H - 9}" text-anchor="middle" font-size="9.5" fill="#64748b">${esc(p.date.slice(5))}</text>
+    `;
+  }).join("");
+  const rangeTxt = refLow != null && refHigh != null ? `Ref ${refLow}–${refHigh}` : refHigh != null ? `≤ ${refHigh}` : refLow != null ? `≥ ${refLow}` : "";
   return `<div class="card chart-card">
-    <div style="display:flex;justify-content:space-between;margin-bottom:4px;"><strong style="font-size:13px;">${esc(title)}</strong><span class="muted small">${esc(unit)}</span></div>
-    <svg viewBox="0 0 ${W} ${H}">
+    <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:4px;">
+      <strong style="font-size:13px;">${esc(title)}</strong>
+      <span class="muted small">${esc(unit)}${rangeTxt ? ` · ${esc(rangeTxt)}` : ""}</span>
+    </div>
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)} trend chart">
+      ${band}
       <line x1="${pL}" y1="${pT}" x2="${pL}" y2="${H - pB}" stroke="#cbd5e1"/>
       <line x1="${pL}" y1="${H - pB}" x2="${W - pR}" y2="${H - pB}" stroke="#cbd5e1"/>
-      ${ref}<path d="${path}" fill="none" stroke="${color}" stroke-width="2.5" stroke-linejoin="round"/>${dots}
+      ${hiLine}${loLine}<path d="${path}" fill="none" stroke="${color}" stroke-width="2.5" stroke-linejoin="round"/>${dots}
     </svg>
   </div>`;
 }
 
+function buildLiveMergedHistory(sc) {
+  const h = clone(sc.history || []);
+  const d = deriveVitals(sc.vitals || {});
+  const labMap = Object.fromEntries((sc.labs || []).map((l) => {
+    const c = classifyLab(l);
+    return [c.name, c.value];
+  }));
+  let currentRow = h.find((x) => x.date === sc.encounterDate);
+  if (!currentRow) {
+    currentRow = { date: sc.encounterDate, complaint: sc.chiefComplaint || "Current visit" };
+    h.push(currentRow);
+  }
+  if (sc.vitals?.bp_systolic != null) currentRow.bp_sys = sc.vitals.bp_systolic;
+  if (sc.vitals?.bp_diastolic != null) currentRow.bp_dia = sc.vitals.bp_diastolic;
+  if (sc.vitals?.spo2 != null) currentRow.spo2 = sc.vitals.spo2;
+  if (sc.vitals?.heart_rate != null) currentRow.hr = sc.vitals.heart_rate;
+  if (d.bmi != null) currentRow.bmi = d.bmi;
+  Object.keys(labMap).forEach((k) => {
+    if (currentRow[k] != null || h.some((r) => r[k] != null)) {
+      currentRow[k] = labMap[k];
+    }
+  });
+  return h;
+}
+
 function renderTimeline() {
   const sc = activeScenario();
-  const h = sc.history;
+  const h = buildLiveMergedHistory(sc);
   const rows = [...h].reverse().map((x) => `
     <tr>
-      <td><strong>${esc(x.date)}</strong></td>
+      <td><strong>${esc(x.date)}</strong>${x.date === sc.encounterDate ? ` <span class="badge b-info" style="font-size:9px;">Current</span>` : ""}</td>
       <td>${esc(x.complaint)}</td>
-      <td>${x.bp_sys}/${x.bp_dia}</td>
-      <td>${x.spo2}%</td>
-      <td>${x.bmi}</td>
+      <td>${x.bp_sys ?? "—"}/${x.bp_dia ?? "—"}</td>
+      <td>${x.spo2 ?? "—"}%</td>
+      <td>${x.bmi ?? "—"}</td>
     </tr>
   `).join("");
 
   const charts = [
-    svgLine("Systolic BP", h.map((x) => ({ date: x.date, val: x.bp_sys })), "mmHg", 140, "#dc2626"),
-    svgLine("SpO₂", h.map((x) => ({ date: x.date, val: x.spo2 })), "%", null, "#0284c7"),
+    svgLine("Systolic BP", h.filter((x) => x.bp_sys != null).map((x) => ({ date: x.date, val: x.bp_sys })), "mmHg", 90, 140, "#dc2626"),
+    svgLine("SpO₂", h.filter((x) => x.spo2 != null).map((x) => ({ date: x.date, val: x.spo2 })), "%", 95, null, "#0284c7"),
   ];
   ["HbA1c", "LDL", "Fasting Glucose", "Hemoglobin", "CRP", "ALT (SGPT)", "TSH", "Ferritin", "Creatinine", "eGFR"].forEach((metric) => {
     const pts = h.filter((x) => x[metric] != null).map((x) => ({ date: x.date, val: x[metric] }));
     if (pts.length >= 2) {
       const ref = window.LAB_REFS[metric];
-      charts.push(svgLine(metric, pts, ref?.unit || "", ref?.high ?? null, "#0f766e"));
+      const showLow = ref?.low != null && ref.low > 0 ? ref.low : null;
+      const showHigh = ref?.high != null && !["Hemoglobin", "Ferritin", "eGFR"].includes(metric) ? ref.high : null;
+      charts.push(svgLine(metric, pts, ref?.unit || "", showLow, showHigh, "#0f766e"));
     }
   });
 
   return `
     <div class="card">
-      <div class="card-head"><h2>Longitudinal History (${h.length} visits)</h2></div>
+      <div class="card-head">
+        <h2>Longitudinal History (${h.length} visits)</h2>
+        <span class="muted small">Reflects live edits to current visit · Out-of-range points highlighted in red</span>
+      </div>
       <div class="table-wrap">
         <table>
           <thead><tr><th>Date</th><th>Reason for Visit</th><th>BP</th><th>SpO₂</th><th>BMI</th></tr></thead>
@@ -1457,16 +1858,20 @@ function renderTimeline() {
 function exportReport(fmt) {
   closeModal("exportModal");
   const sc = activeScenario();
+  const v = sc.vitals || {};
+  const d = deriveVitals(v);
   const labs = sc.labs.map(classifyLab);
   const anl = state.analyses[sc.id] || buildDemoAnalysis(sc);
   const filename = `ayuyukti-report-${sc.id}-${sc.encounterDate}`;
+  const engineLbl = anl.modelLabel || (anl.mode === "medgemma-webgpu" ? "MedGemma 2 E4B (WebGPU)" : "Simulated MedGemma");
 
   if (fmt === "json") {
     downloadBlob(`${filename}.json`, JSON.stringify({
       brand: "AyuYukti (आयुयुक्ति)",
       patient: sc.patient,
       encounterDate: sc.encounterDate,
-      vitals: sc.vitals,
+      vitals: v,
+      derivedVitals: d,
       labs,
       ecg: sc.ecg ? { ...sc.ecg, src: "[embedded]" } : null,
       radiology: sc.scans.map(({ src, ...rest }) => rest),
@@ -1481,11 +1886,18 @@ function exportReport(fmt) {
       `# AyuYukti (आयुयुक्ति) Health Intelligence Summary`,
       `> ${window.AYUYUKTI_DISCLAIMER}`,
       "",
-      `- **Patient:** ${sc.patient.full_name} (${sc.patient.age}y ${sc.patient.sex})`,
+      `- **Patient:** ${sc.patient.full_name} (${sc.patient.age}y ${sc.patient.sex}) · ID: ${sc.patient.mrn}`,
+      `- **Allergies:** ${sc.patient.allergies || "None documented"}`,
       `- **Visit Date:** ${sc.encounterDate}`,
       `- **Chief Complaint:** ${sc.chiefComplaint}`,
       `- **Overall Priority:** ${anl.overallRisk}`,
-      `- **AI Engine:** ${anl.modelLabel || (anl.mode === "medgemma-webgpu" ? "MedGemma 2 E4B (WebGPU)" : "Simulated MedGemma")}`,
+      `- **AI Engine:** ${engineLbl}`,
+      "",
+      "## Kiosk Vitals",
+      `- **BP:** ${v.bp_systolic ?? "—"}/${v.bp_diastolic ?? "—"} mmHg (MAP ${d.map ?? "—"}, ${(d.flags.bp || "normal").toUpperCase()})`,
+      `- **Heart Rate:** ${v.heart_rate ?? "—"} bpm · **SpO₂:** ${v.spo2 ?? "—"}%`,
+      `- **Temp:** ${v.temperature_c ?? "—"} °C · **Resp Rate:** ${v.respiratory_rate ?? "—"}/min`,
+      `- **Weight / Height / BMI:** ${v.weight_kg ?? "—"} kg · ${v.height_cm ?? "—"} cm · BMI ${d.bmi ?? "—"} (${d.bmiCat || "—"})`,
       "",
       "## AI Integrated Summary",
       anl.summary,
@@ -1512,37 +1924,40 @@ function exportReport(fmt) {
     return;
   }
 
-  const win = window.open("", "_blank");
-  if (!win) return toast("Allow popups to open printable report.", "err");
-  win.document.write(`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>${esc(filename)}</title>
-  <style>
-    body{font-family:-apple-system,Segoe UI,Roboto,sans-serif;color:#0f172a;padding:28px;max-width:880px;margin:auto;line-height:1.5}
-    h1{margin:0;color:#0f172a} h2{color:#0f766e;border-bottom:1px solid #cbd5e1;padding-bottom:4px;margin-top:22px}
-    .warn{background:#fef3c7;border:1px solid #fcd34d;padding:10px;border-radius:8px;font-size:12px;margin:12px 0}
-    table{width:100%;border-collapse:collapse;font-size:13px} th,td{padding:7px 8px;border-bottom:1px solid #e2e8f0;text-align:left}
-    th{background:#f8fafc;font-size:11px;text-transform:uppercase}
-    .btn{background:#0f766e;color:#fff;border:none;padding:8px 14px;border-radius:8px;cursor:pointer;float:right;font-weight:700}
-    @media print{.btn{display:none}}
-  </style></head><body>
-  <button class="btn" onclick="window.print()">Print / Save PDF</button>
-  <h1>AyuYukti <span style="color:#0f766e;font-size:18px;">आयुयुक्ति</span> — Health Intelligence Summary</h1>
-  <div style="color:#64748b;font-size:13px;">${esc(sc.patient.full_name)} · ${sc.patient.age}y ${esc(sc.patient.sex)} · ID ${esc(sc.patient.mrn)} · Visit ${esc(sc.encounterDate)} · ${esc(anl.modelLabel || (anl.mode === "medgemma-webgpu" ? "MedGemma 2 E4B (WebGPU)" : "Simulated MedGemma"))}</div>
-  <div class="warn"><strong>Disclaimer:</strong> ${esc(window.AYUYUKTI_DISCLAIMER)}</div>
-  <h2>AI Integrated Summary (Priority: ${esc(anl.overallRisk)})</h2>
-  <p>${esc(anl.summary)}</p>
-  <h2>Blood Report</h2>
-  <table><thead><tr><th>Parameter</th><th>Result</th><th>Reference</th><th>Flag</th></tr></thead>
-  <tbody>${labs.map((l) => `<tr><td><strong>${esc(l.name)}</strong></td><td>${l.value} ${esc(l.unit)}</td><td>${l.low != null ? `${l.low}–${l.high}` : "—"}</td><td>${esc(l.flag.toUpperCase())}</td></tr>`).join("")}</tbody></table>
-  <h2>ECG Report</h2>
-  ${sc.ecg ? `<p><strong>${esc(sc.ecg.rhythm)}</strong> — HR ${sc.ecg.hr} bpm · PR ${sc.ecg.prMs} ms · QRS ${sc.ecg.qrsMs} ms · QTc ${sc.ecg.qtcMs} ms<br/><strong>ST Segment:</strong> ${esc(sc.ecg.stSegment)}<br/><strong>Interpretation:</strong> ${esc(sc.ecg.interpretation)}</p>` : "<p>Not attached.</p>"}
-  <h2>Radiology Studies &amp; Written Reports</h2>
-  <ul>${sc.scans.map((s) => `<li><strong>${esc(s.modality)} (${esc(s.bodyRegion)}):</strong> <em>Findings:</em> ${esc(s.reportFindings || "—")} <em>Impression:</em> ${esc(s.reportImpression || "—")}</li>`).join("")}</ul>
-  <h2>Synthesized Conditions for Clinician Review</h2>
-  <ul>${anl.conditions.map((c) => `<li><strong>${esc(c.name)}</strong> (${esc(c.level)}): ${esc(c.rationale)}</li>`).join("")}</ul>
-  <h2>Suggested Next Steps</h2>
-  <ul>${anl.steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>
-  </body></html>`);
-  win.document.close();
+  // Popup-safe in-app print preview (works on standalone mobile PWAs & desktop)
+  const area = document.getElementById("printArea");
+  if (!area) return;
+  area.innerHTML = `
+    <h1>AyuYukti <span style="color:#0f766e;font-size:17px;">आयुयुक्ति</span> — Health Intelligence Summary</h1>
+    <div style="color:#64748b;font-size:13px;">
+      ${esc(sc.patient.full_name)} · ${sc.patient.age}y ${esc(sc.patient.sex)} · ID ${esc(sc.patient.mrn)} · Visit ${esc(sc.encounterDate)} · ${esc(engineLbl)}
+      ${sc.patient.allergies && sc.patient.allergies !== "None documented" ? `<br/><strong style="color:#991b1b;">Allergy: ${esc(sc.patient.allergies)}</strong>` : ""}
+    </div>
+    <div class="print-warn"><strong>Disclaimer:</strong> ${esc(window.AYUYUKTI_DISCLAIMER)}</div>
+    <h2>Kiosk Vitals</h2>
+    <div class="print-vitals-grid">
+      <div class="print-vital-box"><small>Blood Pressure</small><strong>${v.bp_systolic ?? "—"}/${v.bp_diastolic ?? "—"}</strong> <span class="small muted">MAP ${d.map ?? "—"}</span></div>
+      <div class="print-vital-box"><small>Heart Rate</small><strong>${v.heart_rate ?? "—"} bpm</strong></div>
+      <div class="print-vital-box"><small>SpO₂</small><strong>${v.spo2 ?? "—"}%</strong></div>
+      <div class="print-vital-box"><small>Temperature</small><strong>${v.temperature_c ?? "—"} °C</strong></div>
+      <div class="print-vital-box"><small>Resp Rate</small><strong>${v.respiratory_rate ?? "—"}/min</strong></div>
+      <div class="print-vital-box"><small>BMI</small><strong>${d.bmi ?? "—"}</strong> <span class="small muted">${esc(d.bmiCat)}</span></div>
+    </div>
+    <h2>AI Integrated Summary (Priority: ${esc(anl.overallRisk)})</h2>
+    <p>${esc(anl.summary)}</p>
+    <h2>Blood Report</h2>
+    <table><thead><tr><th>Parameter</th><th>Result</th><th>Reference</th><th>Flag</th></tr></thead>
+    <tbody>${labs.map((l) => `<tr><td><strong>${esc(l.name)}</strong></td><td>${l.value} ${esc(l.unit)}</td><td>${l.low != null ? `${l.low}–${l.high}` : "—"}</td><td>${esc(l.flag.toUpperCase())}</td></tr>`).join("")}</tbody></table>
+    <h2>ECG Report</h2>
+    ${sc.ecg ? `<p><strong>${esc(sc.ecg.rhythm)}</strong> — HR ${sc.ecg.hr} bpm · PR ${sc.ecg.prMs} ms · QRS ${sc.ecg.qrsMs} ms · QTc ${sc.ecg.qtcMs} ms<br/><strong>ST Segment:</strong> ${esc(sc.ecg.stSegment)}<br/><strong>Interpretation:</strong> ${esc(sc.ecg.interpretation)}</p>` : "<p>Not attached.</p>"}
+    <h2>Radiology Studies &amp; Written Reports</h2>
+    <ul>${sc.scans.map((s) => `<li><strong>${esc(s.modality)} (${esc(s.bodyRegion)}):</strong> <em>Findings:</em> ${esc(s.reportFindings || "—")} <em>Impression:</em> ${esc(s.reportImpression || "—")}</li>`).join("")}</ul>
+    <h2>Synthesized Conditions for Clinician Review</h2>
+    <ul>${anl.conditions.map((c) => `<li><strong>${esc(c.name)}</strong> (${esc(c.level)}): ${esc(c.rationale)}</li>`).join("")}</ul>
+    <h2>Suggested Next Steps</h2>
+    <ul>${anl.steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ul>
+  `;
+  openModal("printPreviewModal");
 }
 
 function downloadBlob(name, content, type) {
@@ -1584,7 +1999,12 @@ async function openCameraModal(defaultCategory = "vitals_monitor") {
   await startCameraStream();
 }
 
+let pendingCameraExtract = null;
+
 function resetCameraUiState() {
+  pendingCameraExtract = null;
+  document.getElementById("camCaptureStep").hidden = false;
+  document.getElementById("camExtractReviewStep").hidden = true;
   const video = document.getElementById("camVideo");
   const preview = document.getElementById("camPreview");
   const guide = document.getElementById("camGuide");
@@ -1661,6 +2081,8 @@ function resizeDataUrl(dataUrl, maxSide = 960, quality = 0.82) {
 function showCapturedPreview(dataUrl) {
   camCapturedDataUrl = dataUrl;
   stopCameraStream();
+  document.getElementById("camCaptureStep").hidden = false;
+  document.getElementById("camExtractReviewStep").hidden = true;
   document.getElementById("camVideo").hidden = true;
   document.getElementById("camGuide").hidden = true;
   document.getElementById("camFallback").hidden = true;
@@ -1716,9 +2138,12 @@ function renderCapturedStrip(sc, category) {
       <div class="muted small"><strong>Captured Photos (${list.length})</strong> — tap to zoom/inspect</div>
       <div class="captured-strip">
         ${list.map((p) => `
-          <div class="captured-chip" data-view-captured="${esc(p.id)}">
-            <img src="${esc(p.src)}" alt="${esc(p.label)}" />
-            <div>${esc(p.label)}</div>
+          <div class="captured-chip-wrap">
+            <div class="captured-chip" data-view-captured="${esc(p.id)}">
+              <img src="${esc(p.src)}" alt="${esc(p.label)}" />
+              <div>${esc(p.label)}</div>
+            </div>
+            <button type="button" class="cap-del-btn" data-del-captured="${esc(p.id)}" aria-label="Delete ${esc(p.label)}">×</button>
           </div>
         `).join("")}
       </div>
@@ -1745,9 +2170,35 @@ function bindCapturedThumbs() {
       openModal("viewerModal");
     });
   });
+
+  document.querySelectorAll("[data-del-captured]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const sc = activeScenario();
+      const list = ensureCapturedList(sc);
+      const idx = list.findIndex((x) => x.id === btn.dataset.delCaptured);
+      if (idx === -1) return;
+      const removed = list.splice(idx, 1)[0];
+      saveState();
+      renderView();
+      toast(`Deleted ${removed.label}.`, "ok", {
+        undoLabel: "Undo",
+        onUndo: () => {
+          list.splice(Math.min(idx, list.length), 0, removed);
+          saveState();
+          renderView();
+        },
+      });
+    });
+  });
 }
 
-async function commitCapturedPhoto(shouldAnalyze) {
+function backToPhotoReview() {
+  document.getElementById("camCaptureStep").hidden = false;
+  document.getElementById("camExtractReviewStep").hidden = true;
+}
+
+async function startExtractAndReview() {
   if (!camCapturedDataUrl) return;
   const sc = activeScenario();
   const cat = document.getElementById("camCategory").value;
@@ -1758,133 +2209,222 @@ async function commitCapturedPhoto(shouldAnalyze) {
   const analyzeBtn = document.getElementById("camAnalyzeBtn");
 
   let visionText = "";
-  if (shouldAnalyze && snap.isReady && window.MedGemmaEngine) {
+  let isLive = false;
+  if (snap.isReady && window.MedGemmaEngine) {
     if (analyzeBtn) {
       analyzeBtn.disabled = true;
-      analyzeBtn.textContent = "Analyzing with MedGemma…";
+      analyzeBtn.textContent = "Extracting…";
     }
     try {
       toast("Analyzing captured photo on-device with MedGemma 2 E4B…", "ok");
       const res = await window.MedGemmaEngine.analyzeCapturedImage(camCapturedDataUrl, cat, { modality, region });
       visionText = res?.text || "";
+      isLive = Boolean(visionText);
     } catch (err) {
-      toast(`Vision analysis failed (${err?.message || err}) — attaching photo.`, "err");
+      toast(`Vision extraction failed (${err?.message || err}) — enter or edit values manually below.`, "err");
     } finally {
       if (analyzeBtn) {
         analyzeBtn.disabled = false;
-        analyzeBtn.textContent = "✦ Extract & Analyze";
+        analyzeBtn.textContent = "Extract & Review";
       }
     }
   }
 
+  pendingCameraExtract = { cat, modality, region, timeStr, src: camCapturedDataUrl, visionText, isLive };
+
+  document.getElementById("camReviewThumb").src = camCapturedDataUrl;
+  const badgeEl = document.getElementById("camReviewModeBadge");
+  badgeEl.className = `badge ${isLive ? "b-live" : "b-info"}`;
+  badgeEl.textContent = isLive ? "LIVE MEDGEMMA VISION" : "DEMO EXTRACT · EDITABLE";
+
+  const fieldsEl = document.getElementById("camReviewFields");
+  if (cat === "vitals_monitor") {
+    const bpMatch = visionText.match(/(\d{2,3})\s*\/\s*(\d{2,3})/);
+    const hrMatch = visionText.match(/\b(?:hr|pulse|heart rate)\D{0,10}(\d{2,3})/i);
+    const spo2Match = visionText.match(/\b(?:spo2|o2|oxygen)\D{0,10}(\d{2,3})/i);
+    const tempMatch = visionText.match(/\b(?:temp)\D{0,10}(\d{2}(?:\.\d)?)/i);
+    const defSys = bpMatch ? Number(bpMatch[1]) : Math.max(95, (sc.vitals.bp_systolic || 138) + 2);
+    const defDia = bpMatch ? Number(bpMatch[2]) : (sc.vitals.bp_diastolic || 88);
+    const defHr = hrMatch ? Number(hrMatch[1]) : (sc.vitals.heart_rate || 82);
+    const defSpo2 = spo2Match ? Number(spo2Match[1]) : (sc.vitals.spo2 || 96);
+    const defTemp = tempMatch ? Number(tempMatch[1]) : (sc.vitals.temperature_c || 36.8);
+    document.getElementById("camReviewTitle").textContent = "Review Extracted Vital Monitor Readings";
+    fieldsEl.innerHTML = `
+      <div class="form-grid" style="grid-template-columns:repeat(auto-fit,minmax(120px,1fr));">
+        <label>BP Systolic<input type="number" id="revBpSys" value="${defSys}" /></label>
+        <label>BP Diastolic<input type="number" id="revBpDia" value="${defDia}" /></label>
+        <label>Heart Rate<input type="number" id="revHr" value="${defHr}" /></label>
+        <label>SpO₂ (%)<input type="number" step="0.5" id="revSpo2" value="${defSpo2}" /></label>
+        <label>Temp (°C)<input type="number" step="0.1" id="revTemp" value="${defTemp}" /></label>
+      </div>
+      ${visionText ? `<div class="muted small"><strong>Raw extraction:</strong> ${esc(visionText)}</div>` : `<div class="muted small">Confirm or adjust monitor values above before updating Kiosk Vitals.</div>`}
+    `;
+  } else if (cat === "blood_report") {
+    const prefill = isLive ? visionText : "CRP: 26.2 mg/L\nFasting Glucose: 136 mg/dL";
+    document.getElementById("camReviewTitle").textContent = "Review Extracted Blood Report Markers";
+    fieldsEl.innerHTML = `
+      <label>Extracted Lab Text (one parameter per line — edit before merging)
+        <textarea id="revLabText" rows="5">${esc(prefill)}</textarea>
+      </label>
+      <div class="muted small">Only recognized numeric parameters are merged into the patient's Blood Report.</div>
+    `;
+  } else if (cat === "ecg") {
+    const prefill = isLive
+      ? visionText
+      : `${ensureEcg(sc).interpretation || ""}\n[Phone-captured ECG strip at ${timeStr} — ready for clinician review.]`.trim();
+    document.getElementById("camReviewTitle").textContent = "Review ECG Note Before Saving";
+    fieldsEl.innerHTML = `
+      <label>ECG Interpretation / Notes
+        <textarea id="revEcgNote" rows="5">${esc(prefill)}</textarea>
+      </label>
+    `;
+  } else {
+    const fMatch = visionText.match(/Findings\s*:\s*([\s\S]*?)(?:\n\s*Impression\s*:|$)/i);
+    const iMatch = visionText.match(/Impression\s*:\s*([\s\S]*)$/i);
+    const defFindings = fMatch?.[1]?.trim() || visionText || (cat === "radiology_report"
+      ? `Written ${modality} report photographed at ${timeStr}. Edit findings here before saving.`
+      : `Phone-captured ${modality} image (${timeStr}). Add preliminary findings if available.`);
+    const defImpression = iMatch?.[1]?.trim() || (isLive
+      ? `Preliminary on-device MedGemma 2 E4B observation (${timeStr}) — verify with formal radiologist read.`
+      : "Attached for cross-modal correlation with vitals, ECG, and blood panel.");
+    document.getElementById("camReviewTitle").textContent = `Review ${modality} Study & Report`;
+    fieldsEl.innerHTML = `
+      <label>Study Label / Body Region
+        <input type="text" id="revRadRegion" value="${esc(cat === "radiology_report" ? `${region} (Report Photo)` : region)}" />
+      </label>
+      <label>Findings
+        <textarea id="revRadFindings" rows="3">${esc(defFindings)}</textarea>
+      </label>
+      <label>Impression
+        <textarea id="revRadImpression" rows="2">${esc(defImpression)}</textarea>
+      </label>
+    `;
+  }
+
+  document.getElementById("camCaptureStep").hidden = true;
+  document.getElementById("camExtractReviewStep").hidden = false;
+}
+
+function saveReviewedCapture(runAiAfter) {
+  if (!pendingCameraExtract) return;
+  const { cat, modality, timeStr, src, visionText, isLive } = pendingCameraExtract;
+  const sc = activeScenario();
   const photos = ensureCapturedList(sc);
   let targetTab = "overview";
 
   if (cat === "vitals_monitor") {
+    const sys = Number(document.getElementById("revBpSys")?.value);
+    const dia = Number(document.getElementById("revBpDia")?.value);
+    const hr = Number(document.getElementById("revHr")?.value);
+    const spo2 = Number(document.getElementById("revSpo2")?.value);
+    const temp = Number(document.getElementById("revTemp")?.value);
+    if (!Number.isNaN(sys) && sys > 0) sc.vitals.bp_systolic = sys;
+    if (!Number.isNaN(dia) && dia > 0) sc.vitals.bp_diastolic = dia;
+    if (!Number.isNaN(hr) && hr > 0) sc.vitals.heart_rate = hr;
+    if (!Number.isNaN(spo2) && spo2 > 0) sc.vitals.spo2 = spo2;
+    if (!Number.isNaN(temp) && temp > 0) sc.vitals.temperature_c = temp;
     photos.unshift({
       id: `cap-${Date.now()}`,
       category: cat,
       label: `Vital Monitor (${timeStr})`,
       time: timeStr,
-      src: camCapturedDataUrl,
-      note: visionText
-        ? `MedGemma 2 E4B Vision:\n${visionText}`
-        : shouldAnalyze
-          ? "Simulated reading extracted into Kiosk Vitals (demo mode). Load MedGemma 2 E4B for live vision."
-          : "Attached to Kiosk Vitals.",
+      src,
+      note: isLive ? `Verified MedGemma Vision:\n${visionText}` : "Verified & applied to Kiosk Vitals.",
     });
-    if (shouldAnalyze && visionText) {
-      toast("Monitor photo analyzed by MedGemma 2 E4B — tap thumbnail to inspect.", "ok");
-    } else if (shouldAnalyze) {
-      // Gentle simulated monitor digit refresh so presenter sees live update
-      sc.vitals.bp_systolic = Math.max(95, (sc.vitals.bp_systolic || 138) + 2);
-      sc.vitals.spo2 = sc.vitals.spo2 || 96;
-      toast("Monitor photo saved & simulated vitals extracted!", "ok");
-    } else {
-      toast("Vital monitor photo attached.", "ok");
-    }
+    toast("Vitals updated from captured photo.", "ok");
     targetTab = "overview";
   } else if (cat === "blood_report") {
+    const text = document.getElementById("revLabText")?.value || "";
+    const parsed = parseLabText(text);
+    if (parsed.length) {
+      const map = new Map(sc.labs.map((l) => [classifyLab(l).name.toLowerCase(), l]));
+      parsed.forEach((l) => map.set(l.name.toLowerCase(), { name: l.name, value: l.value }));
+      sc.labs = [...map.values()];
+    }
     photos.unshift({
       id: `cap-${Date.now()}`,
       category: cat,
       label: `Blood Report (${timeStr})`,
       time: timeStr,
-      src: camCapturedDataUrl,
-      note: visionText
-        ? `MedGemma 2 E4B Vision:\n${visionText}`
-        : shouldAnalyze
-          ? "Simulated OCR merged sample markers (demo mode). Load MedGemma 2 E4B for live vision."
-          : "Attached to Blood Report.",
+      src,
+      note: text ? `Verified lab extract:\n${text}` : "Attached to Blood Report.",
     });
-    if (shouldAnalyze && visionText) {
-      const parsed = parseLabText(visionText);
-      if (parsed.length) {
-        const map = new Map(sc.labs.map((l) => [classifyLab(l).name.toLowerCase(), l]));
-        parsed.forEach((l) => map.set(l.name.toLowerCase(), { name: l.name, value: l.value }));
-        sc.labs = [...map.values()];
-        toast(`MedGemma extracted & merged ${parsed.length} lab marker(s)!`, "ok");
-      } else {
-        toast("Blood report analyzed by MedGemma — tap thumbnail to review extracted text.", "ok");
-      }
-    } else if (shouldAnalyze) {
-      const sampleParsed = parseLabText("CRP: 26.2 mg/L\nFasting Glucose: 136 mg/dL");
-      const map = new Map(sc.labs.map((l) => [classifyLab(l).name.toLowerCase(), l]));
-      sampleParsed.forEach((l) => map.set(l.name.toLowerCase(), { name: l.name, value: l.value }));
-      sc.labs = [...map.values()];
-      toast("Blood report photo saved & simulated markers updated!", "ok");
-    } else {
-      toast("Blood report photo attached.", "ok");
-    }
+    toast(parsed.length ? `Merged ${parsed.length} verified lab marker(s)!` : "Blood report photo saved.", "ok");
     targetTab = "labs";
   } else if (cat === "ecg") {
-    sc.ecg.src = camCapturedDataUrl;
-    sc.ecg.interpretation = visionText
-      ? `${visionText}\n\n[MedGemma 2 E4B photo capture at ${timeStr} — preliminary, clinician review required.]`
-      : (sc.ecg.interpretation || "") +
-        ` [Updated with phone-captured ECG strip at ${timeStr} — ready for MedGemma review.]`;
-    toast(visionText ? "ECG strip analyzed by MedGemma 2 E4B!" : "ECG trace captured & attached!", "ok");
+    const ecg = ensureEcg(sc);
+    ecg.src = src;
+    ecg.interpretation = document.getElementById("revEcgNote")?.value.trim() || ecg.interpretation;
+    toast("ECG strip & notes saved.", "ok");
     targetTab = "ecg";
-  } else if (cat === "radiology_image") {
+  } else {
+    const revRegion = document.getElementById("revRadRegion")?.value.trim() || "Captured Region";
     sc.scans.push({
       id: `sc-cam-${Date.now()}`,
       modality,
-      bodyRegion: region,
+      bodyRegion: revRegion,
       reportStatus: "warning",
-      reportFindings: visionText || `Phone-captured ${modality} image (${timeStr}). Awaiting formal radiology report or MedGemma 2 E4B visual analysis.`,
-      reportImpression: visionText
-        ? `Preliminary on-device MedGemma 2 E4B vision observation (${timeStr}) — verify with formal radiologist read.`
-        : "Captured directly from film/viewer for integrated AyuYukti review.",
-      src: camCapturedDataUrl,
+      reportFindings: document.getElementById("revRadFindings")?.value.trim() || "",
+      reportImpression: document.getElementById("revRadImpression")?.value.trim() || "",
+      src,
       roi: null,
     });
-    toast(visionText ? `${modality} scan analyzed by MedGemma 2 E4B!` : `${modality} scan captured & added!`, "ok");
-    targetTab = "imaging";
-  } else if (cat === "radiology_report") {
-    const fMatch = visionText.match(/Findings\s*:\s*([\s\S]*?)(?:\n\s*Impression\s*:|$)/i);
-    const iMatch = visionText.match(/Impression\s*:\s*([\s\S]*)$/i);
-    sc.scans.push({
-      id: `sc-rep-${Date.now()}`,
-      modality,
-      bodyRegion: `${region} (Report Photo)`,
-      reportStatus: "warning",
-      reportFindings: fMatch?.[1]?.trim() || visionText || `Written ${modality} report photographed at ${timeStr}. Load MedGemma 2 E4B to extract Findings & Impression automatically.`,
-      reportImpression: iMatch?.[1]?.trim() || "Attached for cross-modal correlation with vitals, ECG, and blood panel.",
-      src: camCapturedDataUrl,
-      roi: null,
-    });
-    toast(visionText ? "Radiology report extracted by MedGemma 2 E4B!" : "Radiology report photo captured & added!", "ok");
+    toast(`${modality} study saved.`, "ok");
     targetTab = "imaging";
   }
 
+  pendingCameraExtract = null;
   saveState();
   closeModal("cameraModal");
-  if (shouldAnalyze) {
+  if (runAiAfter) {
     switchTab("analysis");
     runSimulatedAnalysis();
   } else {
     switchTab(targetTab);
   }
+}
+
+function commitCapturedPhoto() {
+  if (!camCapturedDataUrl) return;
+  const sc = activeScenario();
+  const cat = document.getElementById("camCategory").value;
+  const modality = document.getElementById("camModality").value;
+  const region = document.getElementById("camRegion").value.trim() || "Captured Region";
+  const timeStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const photos = ensureCapturedList(sc);
+  let targetTab = "overview";
+
+  if (cat === "vitals_monitor") {
+    photos.unshift({ id: `cap-${Date.now()}`, category: cat, label: `Vital Monitor (${timeStr})`, time: timeStr, src: camCapturedDataUrl, note: "Attached to Kiosk Vitals." });
+    toast("Vital monitor photo attached.", "ok");
+    targetTab = "overview";
+  } else if (cat === "blood_report") {
+    photos.unshift({ id: `cap-${Date.now()}`, category: cat, label: `Blood Report (${timeStr})`, time: timeStr, src: camCapturedDataUrl, note: "Attached to Blood Report." });
+    toast("Blood report photo attached.", "ok");
+    targetTab = "labs";
+  } else if (cat === "ecg") {
+    const ecg = ensureEcg(sc);
+    ecg.src = camCapturedDataUrl;
+    toast("ECG photo attached.", "ok");
+    targetTab = "ecg";
+  } else {
+    sc.scans.push({
+      id: `sc-cam-${Date.now()}`,
+      modality,
+      bodyRegion: cat === "radiology_report" ? `${region} (Report Photo)` : region,
+      reportStatus: "warning",
+      reportFindings: `Phone-captured ${modality} (${timeStr}). Attached for review.`,
+      reportImpression: "",
+      src: camCapturedDataUrl,
+      roi: null,
+    });
+    toast(`${modality} photo attached.`, "ok");
+    targetTab = "imaging";
+  }
+
+  saveState();
+  closeModal("cameraModal");
+  switchTab(targetTab);
 }
 
 // ---------- Tab: AyuYukti AI Chat ----------
